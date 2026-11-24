@@ -585,3 +585,16 @@ def test_rebase_u1_op(new_session):
     s.cfg = dict(s.cfg, printer_model="Bambu Lab A1 mini")
     assert "Bambu Lab A1 mini" in s.op({"op": "rebase_u1"})["msg"] and s.cfg["printer_model"] == "Snapmaker U1"
     assert s.op({"op": "rebase_u1"})["msg"] == "already U1"
+
+
+def test_gradient_mix(new_session):
+    s = new_session()
+    s.op({"op": "add_primitive", "shape": "box", "size": [10, 10, 10]})
+    s.op({"op": "mix_add", "a": 1, "b": 3, "gradient": [90, 10]})
+    assert s.st["mix"].endswith("r1/0.9000/0.1000"), s.st["mix"]
+    assert s.mix_rows() == [((1, 3), (90, 10), (90, 10))]
+    assert s.summary()["mixes"][0]["gradient"] == [90, 10]
+    assert s.mix_colours() == [colormix.recipe_colour([f["colour"] for f in s.st["filaments"]], (1, 3), (50, 50))]
+    assert "already" in s.op({"op": "mix_add", "a": 1, "b": 3, "gradient": [90, 10]})["msg"]
+    with pytest.raises(ValueError):
+        s.op({"op": "mix_add", "a": 1, "b": 3, "gradient": [50, 52]})

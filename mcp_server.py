@@ -265,18 +265,21 @@ TOOLS = {
     ),
     "add_mix": (
         "Create a Full-Spectrum mixed (virtual) filament from 2-4 physical filaments: either a + b + percent_b, or "
-        "components [ids] + weights [%]. Layers alternate between them. Returns its filament number.",
+        "components [ids] + weights [%]. Layers alternate between them. Returns its filament number. "
+        "With gradient [A% at bottom, A% at top] (a + b only, e.g. [90, 10]) the blend shifts smoothly with height "
+        "over the Z range where the mix is painted/assigned (A = a); percent_b is ignored.",
         {
             "a": {"type": "integer"},
             "b": {"type": "integer"},
             "percent_b": {"type": "integer", "default": 50},
             "components": {"type": "array", "items": {"type": "integer"}},
             "weights": {"type": "array", "items": {"type": "integer"}},
+            "gradient": {"type": "array", "items": {"type": "integer"}},
         },
         lambda a: (
             op(op="mix_add", ids=a["components"], weights=a.get("weights") or [1] * len(a["components"]))
             if a.get("components")
-            else op(op="mix_add", a=a["a"], b=a["b"], pct=a.get("percent_b", 50))
+            else op(op="mix_add", a=a["a"], b=a["b"], pct=a.get("percent_b", 50), gradient=a.get("gradient"))
         ),
     ),
     "remove_mix": (

@@ -30,10 +30,17 @@ def parse_mix_row(row):
     if len(ids) >= 3:
         ws = [int(x) for x in w.split("/")] if w else [1] * len(ids)
         return colormix.norm(ids, ws)
+    r = next((x[1:].split("/") for x in t[5:] if x[:1] in "rR" and x.count("/") == 2), None)
+    if r and r[0] == "1":  # Z gradient 'r1/<A share at bottom>/<A share at top>' (fractions of the pair a,b)
+        s, e = round(100 * float(r[1])), round(100 * float(r[2]))
+        return (a, b), (s, 100 - s), (s, e)  # 3rd item: gradient (A% bottom, A% top); ws = bottom split
     return colormix.norm((a, b), (100 - pct, pct))
 
 
-def encode_mix(ids, weights):
+def encode_mix(ids, weights, grad=None):
+    if grad:  # ids stay in given order: A is the bottom-dominant (or start) component
+        (a, b), (s, e) = ids, grad
+        return f"{a},{b},1,1,{100 - round((s + e) / 2)},0,r1/{s / 100:.4f}/{e / 100:.4f}"
     ids, ws = colormix.norm(ids, weights)
     if len(ids) == 2:
         return f"{ids[0]},{ids[1]},1,1,{ws[1]}"
@@ -616,7 +623,7 @@ class Session:
             ui, geos = threemf.parse(data)
             file_pal = [f["colour"] for f in ui["filaments"]]
             fr = [parse_mix_row(x) for x in (ui.get("mix") or "").split(";") if x and x.split(",")[2:3] != ["0"]]
-            file_pal += [colormix.recipe_colour(file_pal, ids, ws) for ids, ws in fr]
+            file_pal += [colormix.recipe_colour(file_pal, ids, ws) for ids, ws, *_ in fr]
             ren = {g: "x" + uuid.uuid4().hex[:6] for g in geos}
             for g, v in geos.items():
                 self._put_geo(ren[g], v)
@@ -1925,6 +1932,11 @@ class Session:
                 ):
                     raise ValueError("a mix needs 2-4 different physical filaments with positive weights")
                 rec = colormix.norm(ids, ws)
+                if r.get("gradient"):  # [A% at bottom, A% at top]; A = ids[0]
+                    gs, ge = (int(x) for x in r["gradient"])
+                    if len(ids) != 2 or not (1 <= gs <= 99 and 1 <= ge <= 99) or abs(gs - ge) < 5:
+                        raise ValueError("a gradient needs 2 filaments and start/end A% in 1-99, at least 5 apart")
+                    rec = ((ids[0], ids[1]), (gs, 100 - gs), (gs, ge))
                 rows = self.mix_rows()
                 if rec in rows:
                     return {
@@ -2013,8 +2025,11 @@ class Session:
                 }
             )
         mixes = []
-        for i, ((ids, ws), c) in enumerate(zip(self.mix_rows(), self.mix_colours())):
-            mixes.append({"index": i, "filament": n + 1 + i, "components": list(ids), "weights": list(ws), "colour": c})
+        for i, ((ids, ws, *g), c) in enumerate(zip(self.mix_rows(), self.mix_colours())):
+            mixes.append(
+                {"index": i, "filament": n + 1 + i, "components": list(ids), "weights": list(ws), "colour": c}
+                | ({"gradient": list(g[0])} if g else {})
+            )
         w = st["wipe"]
         return {
             "project": st["name"] or "(unsaved)",
@@ -2042,7 +2057,12 @@ class Session:
 
     def mix_colours(self, filaments=None, rows=None):
         fc = [f["colour"] for f in (filaments or self.st["filaments"])]
-        return [colormix.recipe_colour(fc, ids, ws) for ids, ws in (rows if rows is not None else self.mix_rows())]
+        return [
+            colormix.recipe_colour(
+                fc, ids, (g[0][0] + g[0][1], 200 - g[0][0] - g[0][1]) if g else ws
+            )  # gradient: mid blend
+            for ids, ws, *g in (rows if rows is not None else self.mix_rows())
+        ]
 
     def palette_colours(self):
         """colour of every filament id in the project: physical then mixes (1-based ids -> list index id-1)"""

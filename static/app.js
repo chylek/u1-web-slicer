@@ -403,9 +403,13 @@ function parseMix(s) {
         ids = gi;
         ws = w ? w.split('/').map(Number) : gi.map(() => 1);
       }
+      const gr = (t.slice(5).find((x) => /^r1\/[\d.]+\/[\d.]+$/i.test(x)) || '').split('/'); // Z gradient: A share bottom/top
+      const grad = gr.length === 3 ? [Math.round(100 * gr[1]), Math.round(100 * gr[2])] : null;
+      if (grad) ws = [(grad[0] + grad[1]) / 2, 100 - (grad[0] + grad[1]) / 2];
       const tot = ws.reduce((p, q) => p + q, 0) || 1;
       return {
         raw: r,
+        grad,
         en: t[2] !== '0',
         ids,
         weights: ws.map((x) => Math.round((100 * x) / tot)),
@@ -416,7 +420,7 @@ function parseMix(s) {
     })
     .filter((m) => m.en && m.ids.every(Boolean));
 }
-const mixLabel = (m) => `${m.ids.join('+')} · ${m.weights.join('/')} %`;
+const mixLabel = (m) => `${m.ids.join('+')} · ${m.grad ? `${m.grad[0]}→${m.grad[1]} % up` : m.weights.join('/')} %`;
 const fname = (n) => (n <= nPhys() ? `${S.filaments[n - 1].type}` : mixLabel(mix[n - nPhys() - 1]));
 const sameRecipe = (m, ids, ws) => {
   const k = (i, w) =>
@@ -1672,6 +1676,12 @@ function filTab() {
     [1, 50],
     [Math.min(3, nPhys()), 50],
   ];
+  let grad = null; // [A % at the bottom, A % at the top] — 2 components only
+  const gl = el('label', 'mut'),
+    gc = Object.assign(el('input'), {type: 'checkbox'}),
+    ge = Object.assign(el('input'), {type: 'number', min: 1, max: 99, step: 5, value: 10, inputMode: 'numeric'});
+  gl.append(gc, ' Fade with height: first % at the bottom → ', ge, ' % at the top');
+  gc.onchange = ge.oninput = () => upd();
   const prev = el('div', 'frow'),
     pt = el('span', 'tile'),
     pl = el('small', 'n');
@@ -1725,26 +1735,41 @@ function filTab() {
       };
       ed.append(more);
     }
+    gl.hidden = comps.length !== 2;
     upd();
   }
   function upd() {
+    if (comps.length !== 2) gc.checked = false;
+    grad = gc.checked ? [Math.round((100 * comps[0][1]) / (comps[0][1] + comps[1][1] || 1)), +ge.value] : null;
     const ids = comps.map((c) => c[0]),
       ws = comps.map((c) => c[1]),
       tot = ws.reduce((p, q) => p + q, 0) || 1,
       dup = new Set(ids).size !== ids.length;
-    pt.style.background = dup ? 'transparent' : blendMulti(ids, ws);
+    pt.style.background = dup
+      ? 'transparent'
+      : grad
+        ? `linear-gradient(0deg, ${fcol(ids[0])}, ${fcol(ids[1])})`
+        : blendMulti(ids, ws);
     pl.textContent = dup
       ? 'Pick different filaments'
-      : comps.map((c) => `${Math.round((100 * c[1]) / tot)} % ${c[0]}`).join(' · ');
-    add.disabled = dup || ws.some((x) => x <= 0);
+      : grad
+        ? `${ids[0]} ${grad[0]} % → ${grad[1]} % going up`
+        : comps.map((c) => `${Math.round((100 * c[1]) / tot)} % ${c[0]}`).join(' · ');
+    add.disabled =
+      dup || ws.some((x) => x <= 0) || (grad && (Math.abs(grad[0] - grad[1]) < 5 || grad.some((x) => x < 1 || x > 99)));
   }
   add.onclick = async () => {
-    const r = await op({op: 'mix_add', ids: comps.map((c) => c[0]), weights: comps.map((c) => c[1])});
+    const r = await op({
+      op: 'mix_add',
+      ids: comps.map((c) => c[0]),
+      weights: comps.map((c) => c[1]),
+      ...(grad ? {gradient: grad} : {}),
+    });
     if (r) toast(r.msg);
   };
   prev.append(pt, pl);
   draw();
-  c2.append(prev, add);
+  c2.append(gl, prev, add);
   F.append(c2);
 }
 
