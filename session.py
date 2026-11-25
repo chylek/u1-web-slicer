@@ -2174,6 +2174,8 @@ class Session:
         (same plate, bbox overlap). -> (geos, build objects)"""
         geos = dict(self.geos)
         out = []
+        n = len(self.st["filaments"])
+        grads = {n + 1 + i for i, rec in enumerate(self.mix_rows()) if len(rec) > 2}
         mods = [o for o in olist if o.get("role")]
         for o in olist:
             if o.get("role"):
@@ -2213,6 +2215,15 @@ class Session:
                 gid = f"m{o['id']}"
                 geos[gid] = dict(g, parts=parts)
                 bo.update(gid=gid, ext=ext, pcfg=pc)
+            if grads:  # Orca only fades a gradient mix where it is *painted*: paint a part that simply uses one
+                g = geos[bo["gid"]]
+                parts = [dict(p) for p in g["parts"]]
+                for p, e in zip(parts, bo["ext"]):
+                    if e in grads and p.get("type", "normal_part") == "normal_part":
+                        code = threemf.paint_code(e)
+                        p["paint"] = [c or code for c in p["paint"]] if p.get("paint") else [code] * len(p["tris"])
+                geos[f"p{o['id']}"] = dict(g, parts=parts)
+                bo["gid"] = f"p{o['id']}"
             out.append(bo)
         return geos, out
 

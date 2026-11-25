@@ -598,3 +598,13 @@ def test_gradient_mix(new_session):
     assert "already" in s.op({"op": "mix_add", "a": 1, "b": 3, "gradient": [90, 10]})["msg"]
     with pytest.raises(ValueError):
         s.op({"op": "mix_add", "a": 1, "b": 3, "gradient": [50, 52]})
+
+
+def test_gradient_part_is_painted_at_build(new_session):
+    s = new_session()
+    s.op({"op": "add_primitive", "shape": "box", "size": [10, 10, 10]})
+    s.op({"op": "mix_add", "a": 1, "b": 3, "gradient": [90, 10]})
+    s.op({"op": "set_ext", "id": "o1", "ext": 5})
+    ui, geos = threemf.parse(s.build())
+    assert all(threemf.paint_state(c) == 5 for c in geos[ui["objects"][0]["gid"]]["parts"][0]["paint"])
+    assert not s.geos[s.obj("o1")["gid"]]["parts"][0].get("paint")  # the stored model stays unpainted
