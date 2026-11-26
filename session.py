@@ -2227,6 +2227,20 @@ class Session:
             out.append(bo)
         return geos, out
 
+    def _ov(self, olist):
+        """global overrides + what Orca needs for a gradient mix to fade the walls and infill too (Subdivide Mix Layer,
+        full domain, infill) — only when a gradient mix is in use and the user hasn't set those themselves"""
+        ov = self.st["overrides"]
+        n = len(self.st["filaments"])
+        grads = {n + 1 + i for i, rec in enumerate(self.mix_rows()) if len(rec) > 2}
+        if grads and any(e in grads for o in olist for e in o["ext"]):
+            ov = {
+                "dithering_local_z_mode": "1",
+                "dithering_local_z_infill": "1",
+                "dithering_local_z_whole_objects": "1",
+            } | ov
+        return ov
+
     def build(self, plate=None):
         """plate=None: the whole project as a multi-plate Orca 3MF (save); plate=p: just that plate, "
         "plate-local (slicing)"""
@@ -2240,7 +2254,7 @@ class Session:
                 objs,
                 {"x": x, "y": y} if self.needs_tower(self.on_plate(plate)) else None,
                 self.st["mix"],
-                self.st["overrides"],
+                self._ov(self.on_plate(plate)),
             )
         geos, objs = self._merged(self.st["objects"])
         objs = [
@@ -2253,7 +2267,7 @@ class Session:
             objs,
             {"pos": [self.wipe_xy(p) for p in range(1, self.nplates() + 1)]} if w["enabled"] else None,
             self.st["mix"],
-            self.st["overrides"],
+            self._ov(self.st["objects"]),
             plates=self.nplates(),
         )
 
