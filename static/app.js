@@ -988,6 +988,36 @@ function recolour() {
           for (let j = 0; j < 3; j++) c.setXYZ(t * 3 + j, v.r, v.g, v.b);
         }
         c.needsUpdate = true;
+      } else if (mix[p.extruder - nPhys() - 1]?.grad) {
+        // gradient mix: colour by height, clamped to what Orca can print (sublayer >= lower bound, <= upper bound)
+        const m = mix[p.extruder - nPhys() - 1],
+          v = Object.assign({}, S.settings, S.overrides),
+          lh = +v.layer_height || 0.2,
+          lo = Math.min(0.5, (+v.mixed_filament_height_lower_bound || 0.04) / lh),
+          hi = Math.max(0.5, Math.min(1 - lo, (+v.mixed_filament_height_upper_bound || 0.16) / lh)),
+          g = p.mesh.geometry,
+          pos = g.getAttribute('position'),
+          bb = new T.Box3().setFromObject(o.group),
+          pv = new T.Vector3(),
+          col = new T.Color(),
+          cache = {};
+        if (!g.getAttribute('color'))
+          g.setAttribute('color', new T.BufferAttribute(new Float32Array(pos.count * 3), 3));
+        const c = g.getAttribute('color'),
+          dz = Math.max(1e-6, bb.max.z - bb.min.z);
+        o.group.updateMatrixWorld(true);
+        for (let i = 0; i < pos.count; i++) {
+          const t = (pv.fromBufferAttribute(pos, i).applyMatrix4(o.group.matrixWorld).z - bb.min.z) / dz,
+            a = Math.round(100 * Math.min(hi, Math.max(lo, (m.grad[0] + (m.grad[1] - m.grad[0]) * t) / 100))),
+            k = (cache[a] ??= col.set(blendMulti(m.ids, [a, 100 - a])).clone());
+          c.setXYZ(i, k.r, k.g, k.b);
+        }
+        c.needsUpdate = true;
+        p.mesh.material.color.set(0xffffff);
+        if (!p.mesh.material.vertexColors) {
+          p.mesh.material.vertexColors = true;
+          p.mesh.material.needsUpdate = true;
+        }
       } else {
         if (p.mesh.material.vertexColors) {
           p.mesh.material.vertexColors = false;
@@ -1681,7 +1711,17 @@ function filTab() {
     gc = Object.assign(el('input'), {type: 'checkbox'}),
     ge = Object.assign(el('input'), {type: 'number', min: 1, max: 99, step: 5, value: 10, inputMode: 'numeric'});
   gl.append(gc, ' Fade with height: first % at the bottom → ', ge, ' % at the top');
-  gc.onchange = ge.oninput = () => upd();
+  ge.oninput = () => upd();
+  gc.onchange = () => {
+    if (gc.checked && comps.length === 2) {
+      // full swing by default (90 -> 10); Orca clamps further (sublayer >= 0.04 mm: 80 -> 20 % at 0.2 mm layers)
+      comps[0][1] = 90;
+      comps[1][1] = 10;
+      ge.value = 10;
+      return draw();
+    }
+    upd();
+  };
   const prev = el('div', 'frow'),
     pt = el('span', 'tile'),
     pl = el('small', 'n');
@@ -2870,15 +2910,15 @@ const BEAD = (() => {
     c,
     n,
     i,
-    vs: `attribute vec3 a; attribute vec3 b; attribute vec3 col; attribute vec2 nrm;
-uniform float w; uniform float h; uniform int topStart;
+    vs: `attribute vec3 a; attribute vec3 b; attribute vec3 col; attribute vec2 nrm; attribute float hh;
+uniform float w; uniform int topStart;
 varying vec3 vC; varying vec3 vSide; varying vec3 vUp; varying vec2 vQ;
 void main() {
   vec2 d = b.xy - a.xy; float L = length(d);
   vec2 dir = L > 1e-6 ? d / L : vec2(1.0, 0.0);
   vec3 side = vec3(-dir.y, dir.x, 0.0);
   vec3 p = mix(a, b, position.x) + vec3(dir * (position.x * 2.0 - 1.0) * w * 0.5, 0.0)
-    + side * position.y * w * 0.5 + vec3(0.0, 0.0, (position.z - 1.0) * h);
+    + side * position.y * w * 0.5 + vec3(0.0, 0.0, (position.z - 1.0) * hh);
   // rounded bead: across the top the normal sweeps side to side (vQ.x -1..1), down the sides it sweeps up/down
   // (vQ.y), so each line gets a highlight in its middle and dark edges: neighbouring lines and layers stay apart
   vSide = normalMatrix * side; vUp = normalMatrix * vec3(0.0, 0.0, 1.0);
@@ -2905,14 +2945,17 @@ async function pvLoad(job) {
   if (meta.error) throw new Error(meta.error);
   const dv = new DataView(buf),
     n = meta.count;
-  const pos = new Float32Array(n * 6),
+  const R = meta.rec || 12, // 16 B records carry the real nozzle Z + height (gradient sublayers); old jobs: 12 B
+    pos = new Float32Array(n * 6),
+    hgt = new Float32Array(n),
     tool = new Uint8Array(n),
     typ = new Uint8Array(n),
     ends = new Uint32Array(meta.layers.length);
   for (let i = 0; i < n; i++) {
-    const o = i * 12,
+    const o = i * R,
       L = dv.getUint16(o + 8, true),
-      z = meta.layers[L];
+      z = R >= 16 ? dv.getUint16(o + 12, true) / 100 : meta.layers[L];
+    hgt[i] = R >= 16 ? dv.getUint16(o + 14, true) / 1000 : 0;
     pos.set(
       [
         dv.getInt16(o, true) / 100,
@@ -2946,10 +2989,10 @@ async function pvLoad(job) {
       .slice(1)
       .map((z, i) => z - zs[i])
       .sort((p, q) => p - q),
+    h0 = dz.length ? dz[dz.length >> 1] || 0.2 : 0.2,
     mat = new T.ShaderMaterial({
       uniforms: {
-        w: {value: 0.42}, // ponytail: fixed bead width/height (median layer step); per-segment widths if it ever matters
-        h: {value: dz.length ? dz[dz.length >> 1] : 0.2},
+        w: {value: 0.42}, // ponytail: fixed bead width; per-segment widths if it ever matters
         topStart: {value: 0},
       },
       vertexShader: BEAD.vs,
@@ -2957,6 +3000,8 @@ async function pvLoad(job) {
       side: T.DoubleSide,
     }),
     mesh = new T.Mesh(geo, mat);
+  for (let i = 0; i < n; i++) if (!(hgt[i] > 0)) hgt[i] = h0; // real height per bead, else the median layer step
+  geo.setAttribute('hh', new T.InstancedBufferAttribute(hgt, 1));
   mesh.frustumCulled = false;
   const grp = new T.Group();
   grp.add(mesh);

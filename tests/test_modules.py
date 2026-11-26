@@ -56,3 +56,18 @@ def test_fit_flush_fills_missing_base_keys():
     cfg = json.loads(threemf.BASE)
     del cfg["filament_adhesiveness_category"]
     assert threemf.fit_flush(cfg)["filament_adhesiveness_category"] == ["100"] * len(cfg["filament_colour"])
+
+
+def test_gcodeprev_sublayer_z_and_height(tmp_path):
+    """gradient mixes print two thinner sublayers under one ;Z: marker: the preview needs each one's real Z/height"""
+    import struct
+
+    import gcodeprev
+
+    g = tmp_path / "t.gcode"
+    g.write_text(
+        ";Z:10\n;HEIGHT:0.1\nM83\nT0\nG1 Z9.94\n;HEIGHT:0.04\nG1 X1 Y0 E1\nT1\nG1 Z10\n;HEIGHT:0.06\nG1 X2 Y0 E1\n"
+    )
+    meta, b = gcodeprev.parse(g)
+    recs = [struct.unpack_from("<4hHBBHH", b, i * meta["rec"]) for i in range(meta["count"])]
+    assert [(r[5], r[7], r[8]) for r in recs] == [(0, 994, 40), (1, 1000, 60)], recs

@@ -1,6 +1,8 @@
 """Orca G-code -> compact toolpath for the web preview. Stdlib only.
-Binary record per extrusion segment (12 B, little endian):
-x0,y0,x1,y1 int16 in 0.01 mm, layer uint16, tool uint8, type uint8."""
+Binary record per extrusion segment (16 B, little endian):
+x0,y0,x1,y1 int16 in 0.01 mm, layer uint16, tool uint8, type uint8, z uint16 in 0.01 mm (real nozzle Z), height uint16
+in 0.001 mm (;HEIGHT:). z/h matter for gradient mixes: Orca splits one layer into thinner sublayers per filament, all
+under the same ;Z: marker."""
 
 import math
 import re
@@ -33,13 +35,14 @@ NUM = re.compile(r"([XYZEIJ])(-?\d*\.?\d+)")
 def parse(path):
     recs, zs = bytearray(), []
     x = y = z = 0.0
-    tool, typ, rel_e, layer = 0, len(TYPES) - 1, True, -1
+    tool, typ, rel_e, layer, h = 0, len(TYPES) - 1, True, -1, 0.2
     q = lambda v: max(-32768, min(32767, int(round(v * 100))))
 
     tx, ty = [], []  # prime tower extents (layers > 5) -> real footprint for the UI
 
     def seg(x0, y0, x1, y1):
-        recs.extend(struct.pack("<4hHBB", q(x0), q(y0), q(x1), q(y1), max(layer, 0), tool, typ))
+        zh = (max(0, q(z)), min(65535, round(h * 1000)))
+        recs.extend(struct.pack("<4hHBBHH", q(x0), q(y0), q(x1), q(y1), max(layer, 0), tool, typ, *zh))
         if typ == PT and layer > 5:
             tx.extend((x0, x1))
             ty.extend((y0, y1))
@@ -53,6 +56,8 @@ def parse(path):
                     z = float(line.split(":", 1)[1])
                     zs.append(z)
                     layer = len(zs) - 1
+                elif line.startswith((";HEIGHT:", "; LAYER_HEIGHT:")):
+                    h = float(line.split(":", 1)[1])
                 elif line.startswith((";TYPE:", "; FEATURE:")):
                     typ = TIX.get(line.split(":", 1)[1].strip(), len(TYPES) - 1)
                 continue
@@ -99,7 +104,7 @@ def parse(path):
                 z = a["Z"]
     pc = lambda a, p: sorted(a)[int((len(a) - 1) * p)]
     tower = [pc(tx, 0.01), pc(tx, 0.99), pc(ty, 0.01), pc(ty, 0.99)] if tx else None
-    return {"layers": zs, "types": TYPES, "count": len(recs) // 12, "tower": tower}, bytes(recs)
+    return {"layers": zs, "types": TYPES, "count": len(recs) // 16, "rec": 16, "tower": tower}, bytes(recs)
 
 
 if __name__ == "__main__":
@@ -108,5 +113,5 @@ if __name__ == "__main__":
 
     t = time.time()
     meta, b = parse(sys.argv[1])
-    assert meta["count"] > 0 and len(b) == meta["count"] * 12 and meta["layers"] == sorted(meta["layers"])
+    assert meta["count"] > 0 and len(b) == meta["count"] * 16 and meta["layers"] == sorted(meta["layers"])
     print(meta["count"], "segments", len(meta["layers"]), "layers", round(time.time() - t, 1), "s")

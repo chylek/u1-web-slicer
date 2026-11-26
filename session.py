@@ -4,6 +4,7 @@ Object = {id, gid, name, m:[12] (3MF row-vector matrix), ext:[per part], cfg:{pe
 
 import json
 import math
+import os
 import pickle
 import re
 import threading
@@ -226,7 +227,7 @@ class Session:
         import sqlite3
 
         self.jobs, self.art = jobs, art
-        self.dir = jobs / "session"
+        self.dir = jobs / os.environ.get("U1WEB_SESSION", "session")  # a 2nd instance (tests) uses its own
         self.dir.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
         self.listeners = []  # callables(state) for SSE

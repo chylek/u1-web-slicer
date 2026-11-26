@@ -12,6 +12,7 @@ Variables (all optional):
   U1WEB_ORCA_USER          user inside the container (default abc, the linuxserver.io convention)
   U1WEB_ORCA_BIN           slicer executable (default /opt/orca/bin/snapmaker-orca)
   U1WEB_DATA_IN_CONTAINER  path under which U1WEB_DATA is mounted inside the container (default /jobs)
+  U1WEB_SESSION            session state folder under U1WEB_DATA (default session; a second test instance uses another)
   U1_HOST                  Moonraker host:port of the printer (no default: printer features stay off until set)
 """
 
