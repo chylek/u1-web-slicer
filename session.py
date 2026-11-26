@@ -2217,7 +2217,7 @@ class Session:
                 geos[gid] = dict(g, parts=parts)
                 bo.update(gid=gid, ext=ext, pcfg=pc)
             if grads:  # Orca only fades a gradient mix where it is *painted*: paint a part that simply uses one
-                g = geos[bo["gid"]]
+                g = geos[bo["gid"]] if bo["gid"] in geos else self.geos[bo["gid"]]  # plain copy of a lazy store
                 parts = [dict(p) for p in g["parts"]]
                 for p, e in zip(parts, bo["ext"]):
                     if e in grads and p.get("type", "normal_part") == "normal_part":
@@ -2242,6 +2242,18 @@ class Session:
             } | ov
         return ov
 
+    def _mix_printable(self):
+        """gradient rows squeezed into the swing Orca can print: each sublayer is kept between the height bounds
+        (0.04-0.16 mm), so at 0.1 mm layers 90->10 can only be 60->40. Orca would clamp the ends instead, leaving the
+        bottom and top flat and the whole change in the middle; squeezing spreads it over the full height."""
+        v = {**self.cfg, **self.st["overrides"]}
+        f = lambda k, d: float(str(v.get(k) or d).strip("[]\"'").split(",")[0])
+        lh = f("layer_height", 0.2)
+        lo = min(0.5, f("mixed_filament_height_lower_bound", 0.04) / lh)
+        hi = max(0.5, min(1 - lo, f("mixed_filament_height_upper_bound", 0.16) / lh))
+        sq = lambda a: lo + (hi - lo) * min(1.0, max(0.0, float(a)))
+        return re.sub(r"r1/([\d.]+)/([\d.]+)", lambda m: f"r1/{sq(m[1]):.4f}/{sq(m[2]):.4f}", self.st["mix"])
+
     def build(self, plate=None):
         """plate=None: the whole project as a multi-plate Orca 3MF (save); plate=p: just that plate, "
         "plate-local (slicing)"""
@@ -2254,7 +2266,7 @@ class Session:
                 geos,
                 objs,
                 {"x": x, "y": y} if self.needs_tower(self.on_plate(plate)) else None,
-                self.st["mix"],
+                self._mix_printable(),
                 self._ov(self.on_plate(plate)),
             )
         geos, objs = self._merged(self.st["objects"])

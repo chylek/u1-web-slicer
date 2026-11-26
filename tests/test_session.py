@@ -608,6 +608,9 @@ def test_gradient_part_is_painted_at_build(new_session):
     ui, geos = threemf.parse(s.build())
     assert all(threemf.paint_state(c) == 5 for c in geos[ui["objects"][0]["gid"]]["parts"][0]["paint"])
     assert not s.geos[s.obj("o1")["gid"]]["parts"][0].get("paint")  # the stored model stays unpainted
+    s2 = session.Session(s.jobs, s.art)  # after a restart the geometry store is lazy: build must still find it
+    ui, geos = threemf.parse(s2.build(plate=1))
+    assert threemf.paint_state(geos[ui["objects"][0]["gid"]]["parts"][0]["paint"][0]) == 5
 
 
 def test_gradient_enables_subdivide_settings(new_session):
@@ -617,3 +620,13 @@ def test_gradient_enables_subdivide_settings(new_session):
     assert "dithering_local_z_mode" not in s._ov(s.st["objects"])  # not used yet
     s.op({"op": "set_ext", "id": "o1", "ext": 5})
     assert s._ov(s.st["objects"])["dithering_local_z_mode"] == "1"
+
+
+def test_gradient_squeezed_into_printable_swing(new_session):
+    s = new_session()
+    s.op({"op": "mix_add", "a": 1, "b": 3, "gradient": [90, 10]})
+    s.op({"op": "set_global", "settings": {"layer_height": "0.1"}})
+    assert s._mix_printable().endswith("r1/0.5800/0.4200"), s._mix_printable()  # 0.04-0.06 mm sublayers: 60..40 %
+    s.op({"op": "set_global", "settings": {"layer_height": "0.2"}})
+    assert s._mix_printable().endswith("r1/0.7400/0.2600"), s._mix_printable()  # 80..20 %
+    assert s.st["mix"].endswith("r1/0.9000/0.1000")  # the project keeps what the user asked for

@@ -989,7 +989,7 @@ function recolour() {
         }
         c.needsUpdate = true;
       } else if (mix[p.extruder - nPhys() - 1]?.grad) {
-        // gradient mix: colour by height, clamped to what Orca can print (sublayer >= lower bound, <= upper bound)
+        // gradient mix: colour by height, squeezed into what Orca can print (sublayer between the height bounds)
         const m = mix[p.extruder - nPhys() - 1],
           v = Object.assign({}, S.settings, S.overrides),
           lh = +v.layer_height || 0.2,
@@ -1008,7 +1008,7 @@ function recolour() {
         o.group.updateMatrixWorld(true);
         for (let i = 0; i < pos.count; i++) {
           const t = (pv.fromBufferAttribute(pos, i).applyMatrix4(o.group.matrixWorld).z - bb.min.z) / dz,
-            a = Math.round(100 * Math.min(hi, Math.max(lo, (m.grad[0] + (m.grad[1] - m.grad[0]) * t) / 100))),
+            a = Math.round(100 * (lo + ((hi - lo) * (m.grad[0] + (m.grad[1] - m.grad[0]) * t)) / 100)), // squeezed like Session._mix_printable
             k = (cache[a] ??= col.set(blendMulti(m.ids, [a, 100 - a])).clone());
           c.setXYZ(i, k.r, k.g, k.b);
         }
