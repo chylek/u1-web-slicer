@@ -83,6 +83,19 @@ def fmt_secs(s):
     return " ".join(f"{v}{u}" for v, u in ((d, "d"), (h, "h"), (m, "m"), (s, "s")) if v) or "0s"
 
 
+def kill_cli(po):
+    """stop a slice: killing `docker exec` alone leaves Orca running inside the container (it kept the CPU busy and
+    held up the next slice), so kill the CLI there too (only `--slice` runs, never the container's GUI)"""
+    po.kill()
+    if config.ORCA_CONTAINER:
+        subprocess.run(
+            ["docker", "exec", config.ORCA_CONTAINER, "pkill", "-f", "snapmaker-orca.*--slice"],
+            capture_output=True,
+            timeout=20,
+            check=False,
+        )
+
+
 def slice_plate(p):
     """one plate -> its own 3MF, CLI run, G-code (+ thumbnails); returns the plate result"""
     job = uuid.uuid4().hex[:12]
@@ -114,7 +127,7 @@ def slice_plate(p):
         PROC[:] = [po]
         if ABORT.is_set():
             po.kill()
-        threading.Timer(900, po.kill).start()
+        threading.Timer(900, kill_cli, [po]).start()
         lines = []
         for ln in po.stdout:
             lines.append(ln)
@@ -264,6 +277,10 @@ def add_files(files, name, plate):
 def do_slice(only=None):
     if S.slicing:
         return {"ok": False, "error": "already slicing"}
+    with S.lock:  # every edit/undo marks the result stale: an unchanged plate gets the finished slice back. Android
+        res = S.st.get("result")  # Chrome re-sends the slice POST when the app comes back from the background
+    if only is None and res and res.get("ok") and not res.get("stale") and not res.get("partial"):
+        return dict(res, reused=True)
     S.set_slicing(True)
     try:
         return _do_slice(only)
@@ -591,7 +608,7 @@ class H(BaseHTTPRequestHandler):
             if u.path == "/api/slice_abort":
                 ABORT.set()
                 for po in PROC:
-                    po.kill()
+                    kill_cli(po)
                 return self._json({"ok": True})
             if u.path == "/api/slice":
                 return self._json(do_slice(r.get("plate")))

@@ -24,3 +24,26 @@ def test_slice_converts_foreign_printer_and_warns(tmp_path, monkeypatch):
     finally:
         for m in ("config", "server"):
             sys.modules.pop(m, None)
+
+
+def test_repeated_slice_of_unchanged_plate_reuses_result(tmp_path, monkeypatch):
+    """Android Chrome re-sends the slice POST when the app returns from the background: don't slice twice"""
+    monkeypatch.setenv("U1WEB_DATA", str(tmp_path / "data"))
+    monkeypatch.setenv("U1WEB_MODELS", str(tmp_path / "models"))
+    for m in ("config", "server"):
+        sys.modules.pop(m, None)
+    server = importlib.import_module("server")
+    try:
+        S = server.S
+        S.op({"op": "add_primitive", "shape": "box", "size": [10, 10, 10]})
+        runs = []
+        fake = lambda p: (runs.append(p) or {"plate": p, "ok": True, "seconds": 1, "time": "1m 0s"}, None)
+        monkeypatch.setattr(server, "slice_plate", fake)
+        assert server.do_slice()["ok"] and len(runs) == 1
+        again = server.do_slice()
+        assert again.get("reused") and len(runs) == 1  # same plate: the finished result, no new slice
+        S.op({"op": "add_primitive", "shape": "box", "size": [5, 5, 5]})  # an edit marks the result stale
+        assert not server.do_slice().get("reused") and len(runs) == 2
+    finally:
+        for m in ("config", "server"):
+            sys.modules.pop(m, None)
