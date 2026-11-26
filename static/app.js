@@ -3642,9 +3642,10 @@ $('slice').onclick = async () => {
   setSlicing(true); // the server's state push confirms/clears it
   const d = await postJ('/api/slice');
   setSlicing(false);
-  if (d?.ok) await openPreview(d);
-  if (d?.reused) toast('Nothing changed since the last slice — showing it');
-  else if ($('sheet').dataset.state === 'peek') $('sheet').dataset.state = 'half';
+  if (d?.ok) {
+    await openPreview(d);
+    if (d.reused) toast('Nothing changed since the last slice — showing it');
+  } else if ($('sheet').dataset.state === 'peek') $('sheet').dataset.state = 'half';
 };
 $('save').onclick = async () => {
   const name = prompt('Project name (saved to the projects folder)', projName || 'project');
