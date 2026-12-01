@@ -1,5 +1,5 @@
 {
-"Generic ABS": {
+"Generic ABS @U1 0.4 nozzle": {
 "activate_air_filtration": [
 "0"
 ],
@@ -262,7 +262,7 @@
 "nil"
 ],
 "filament_settings_id": [
-"Generic ABS"
+"Generic ABS @U1 0.4 nozzle"
 ],
 "filament_unloading_speed": [
 "90"
@@ -627,7 +627,7 @@
 "GFSB98"
 ]
 },
-"Generic BVOH": {
+"Generic BVOH @U1 0.4 nozzle": {
 "filament_adhesiveness_category": [
 "797"
 ],
@@ -845,7 +845,7 @@
 "nil"
 ],
 "filament_settings_id": [
-"Generic BVOH"
+"Generic BVOH @U1 0.4 nozzle"
 ],
 "filament_shrink": [
 "100%"
@@ -941,7 +941,7 @@
 "GFSS97_00"
 ]
 },
-"Generic PA": {
+"Generic PA @U1 0.4 nozzle": {
 "filament_adhesiveness_category": [
 "400"
 ],
@@ -1150,7 +1150,7 @@
 "nil"
 ],
 "filament_settings_id": [
-"Generic PA"
+"Generic PA @U1 0.4 nozzle"
 ],
 "filament_shrink": [
 "100%"
@@ -1255,7 +1255,7 @@
 "GFSN98"
 ]
 },
-"Generic PA-CF": {
+"Generic PA-CF @U1 0.4 nozzle": {
 "activate_chamber_temp_control": [
 "0"
 ],
@@ -1347,7 +1347,7 @@
 "nil"
 ],
 "filament_settings_id": [
-"Generic PA-CF"
+"Generic PA-CF @U1 0.4 nozzle"
 ],
 "filament_shrink": [
 "100%"
@@ -1569,7 +1569,7 @@
 "GFSN99"
 ]
 },
-"Generic PC": {
+"Generic PC @U1 0.4 nozzle": {
 "activate_air_filtration": [
 "0"
 ],
@@ -1712,7 +1712,7 @@
 "nil"
 ],
 "filament_settings_id": [
-"Generic PC"
+"Generic PC @U1 0.4 nozzle"
 ],
 "filament_shrink": [
 "100%"
@@ -1883,7 +1883,7 @@
 "GFSC99"
 ]
 },
-"Generic PCTG": {
+"Generic PCTG @U1 0.4 nozzle": {
 "activate_air_filtration": [
 "0"
 ],
@@ -2035,7 +2035,7 @@
 "nil"
 ],
 "filament_settings_id": [
-"Generic PCTG"
+"Generic PCTG @U1 0.4 nozzle"
 ],
 "filament_shrink": [
 "100%"
@@ -2197,7 +2197,7 @@
 "GFSG97_001"
 ]
 },
-"Generic PETG": {
+"Generic PETG @U1 0.4 nozzle": {
 "activate_air_filtration": [
 "0"
 ],
@@ -2466,7 +2466,7 @@
 "nil"
 ],
 "filament_settings_id": [
-"Generic PETG"
+"Generic PETG @U1 0.4 nozzle"
 ],
 "filament_unloading_speed": [
 "90"
@@ -2511,7 +2511,7 @@
 "GFSG00_01"
 ]
 },
-"Generic PETG HF": {
+"Generic PETG HF @U1 0.4 nozzle": {
 "activate_air_filtration": [
 "0"
 ],
@@ -2627,7 +2627,7 @@
 "nil"
 ],
 "filament_settings_id": [
-"Generic PETG HF"
+"Generic PETG HF @U1 0.4 nozzle"
 ],
 "filament_shrink": [
 "100%"
@@ -2825,7 +2825,7 @@
 "GFSG02_001"
 ]
 },
-"Generic PETG-CF": {
+"Generic PETG-CF @U1 0.4 nozzle": {
 "activate_air_filtration": [
 "0"
 ],
@@ -3103,7 +3103,7 @@
 "3"
 ],
 "filament_settings_id": [
-"Generic PETG-CF"
+"Generic PETG-CF @U1 0.4 nozzle"
 ],
 "filament_unloading_speed": [
 "90"
@@ -3139,7 +3139,7 @@
 "GFSG50_021"
 ]
 },
-"Generic PETG-GF": {
+"Generic PETG-GF @U1 0.4 nozzle": {
 "activate_air_filtration": [
 "0"
 ],
@@ -3273,7 +3273,7 @@
 "nil"
 ],
 "filament_settings_id": [
-"Generic PETG-GF"
+"Generic PETG-GF @U1 0.4 nozzle"
 ],
 "filament_shrink": [
 "100%"
@@ -3453,7 +3453,7 @@
 "GFSG50_022"
 ]
 },
-"Generic PLA": {
+"Generic PLA @U1 0.4 nozzle": {
 "filament_adhesiveness_category": [
 "100"
 ],
@@ -3653,7 +3653,7 @@
 "nil"
 ],
 "filament_settings_id": [
-"Generic PLA"
+"Generic PLA @U1 0.4 nozzle"
 ],
 "filament_shrink": [
 "100%"
@@ -3767,7 +3767,7 @@
 "GFSL991"
 ]
 },
-"Generic PLA High Speed": {
+"Generic PLA High Speed @U1 0.4 nozzle": {
 "activate_air_filtration": [
 "0"
 ],
@@ -3850,7 +3850,7 @@
 "nil"
 ],
 "filament_settings_id": [
-"Generic PLA High Speed"
+"Generic PLA High Speed @U1 0.4 nozzle"
 ],
 "filament_shrink": [
 "100%"
@@ -4081,7 +4081,7 @@
 "GFSL95_0011"
 ]
 },
-"Generic PLA Silk": {
+"Generic PLA Silk @U1 0.4 nozzle": {
 "activate_air_filtration": [
 "0"
 ],
@@ -4341,7 +4341,7 @@
 "nil"
 ],
 "filament_settings_id": [
-"Generic PLA Silk"
+"Generic PLA Silk @U1 0.4 nozzle"
 ],
 "filament_unloading_speed": [
 "90"
@@ -4395,7 +4395,7 @@
 "GFSL99_0122"
 ]
 },
-"Generic PLA-CF": {
+"Generic PLA-CF @U1 0.4 nozzle": {
 "activate_air_filtration": [
 "0"
 ],
@@ -4664,7 +4664,7 @@
 "nil"
 ],
 "filament_settings_id": [
-"Generic PLA-CF"
+"Generic PLA-CF @U1 0.4 nozzle"
 ],
 "filament_unloading_speed": [
 "90"
@@ -4709,7 +4709,7 @@
 "GFSL9811"
 ]
 },
-"Generic PVA": {
+"Generic PVA @U1 0.4 nozzle": {
 "filament_adhesiveness_category": [
 "704"
 ],
@@ -4990,7 +4990,7 @@
 "nil"
 ],
 "filament_settings_id": [
-"Generic PVA"
+"Generic PVA @U1 0.4 nozzle"
 ],
 "filament_soluble": [
 "1"
@@ -5023,7 +5023,7 @@
 "GFSS99"
 ]
 },
-"Generic Support For PLA": {
+"Generic Support For PLA @U1 0.4 nozzle": {
 "activate_air_filtration": [
 "0"
 ],
@@ -5322,7 +5322,7 @@
 "nil"
 ],
 "filament_settings_id": [
-"Generic Support For PLA"
+"Generic Support For PLA @U1 0.4 nozzle"
 ],
 "filament_wipe_distance": [
 "nil"
@@ -5334,321 +5334,7 @@
 "GFSS00"
 ]
 },
-"Generic TPU": {
-"activate_air_filtration": [
-"0"
-],
-"activate_chamber_temp_control": [
-"0"
-],
-"adaptive_pressure_advance": [
-"0"
-],
-"adaptive_pressure_advance_bridges": [
-"0"
-],
-"adaptive_pressure_advance_model": [
-"0,0,0\n0,0,0"
-],
-"adaptive_pressure_advance_overhangs": [
-"0"
-],
-"additional_cooling_fan_speed": [
-"70"
-],
-"chamber_temperature": [
-"0"
-],
-"close_fan_the_first_x_layers": [
-"1"
-],
-"default_filament_colour": [
-""
-],
-"dont_slow_down_outer_wall": [
-"0"
-],
-"enable_overhang_bridge_fan": [
-"1"
-],
-"enable_pressure_advance": [
-"0"
-],
-"fan_cooling_layer_time": [
-"100"
-],
-"filament_adhesiveness_category": [
-"600"
-],
-"filament_diameter": [
-"1.75"
-],
-"filament_is_high_temperature": [
-"0"
-],
-"filament_is_support": [
-"0"
-],
-"filament_long_retractions_when_cut": [
-"nil"
-],
-"filament_ramming_parameters": [
-"120 100 6.6 6.8 7.2 7.6 7.9 8.2 8.7 9.4 9.9 10.0| 0.05 6.6 0.45 6.8 0.95 7.8 1.45 8.3 1.95 9.7 2.45 10 2.95 7.6 3.45 7.6 3.95 7.6 4.45 7.6 4.95 7.6"
-],
-"filament_retract_before_wipe": [
-"nil"
-],
-"filament_retract_lift_above": [
-"nil"
-],
-"filament_retract_lift_below": [
-"nil"
-],
-"filament_retract_lift_enforce": [
-"nil"
-],
-"filament_retract_restart_extra": [
-"nil"
-],
-"filament_retract_restart_extra_toolchange": [
-"nil"
-],
-"filament_retraction_distances_when_cut": [
-"nil"
-],
-"filament_retraction_minimum_travel": [
-"nil"
-],
-"filament_shrink": [
-"100%"
-],
-"filament_shrinkage_compensation_z": [
-"100%"
-],
-"filament_soluble": [
-"0"
-],
-"filament_stamping_distance": [
-"0"
-],
-"filament_stamping_loading_speed": [
-"0"
-],
-"filament_toolchange_delay": [
-"0"
-],
-"filament_tower_ironing_area": [
-"4"
-],
-"filament_type": [
-"TPU"
-],
-"filament_wipe": [
-"nil"
-],
-"filament_wipe_distance": [
-"nil"
-],
-"full_fan_speed_layer": [
-"0"
-],
-"idle_temperature": [
-"0"
-],
-"internal_bridge_fan_speed": [
-"-1"
-],
-"ironing_fan_speed": [
-"-1"
-],
-"nozzle_temperature_range_high": [
-"250"
-],
-"nozzle_temperature_range_low": [
-"200"
-],
-"overhang_fan_threshold": [
-"95%"
-],
-"reduce_fan_stop_start_freq": [
-"1"
-],
-"required_nozzle_HRC": [
-"3"
-],
-"slow_down_layer_time": [
-"8"
-],
-"slow_down_min_speed": [
-"10"
-],
-"support_material_interface_fan_speed": [
-"-1"
-],
-"textured_cool_plate_temp": [
-"40"
-],
-"textured_cool_plate_temp_initial_layer": [
-"40"
-],
-"filament_max_volumetric_speed": [
-"3.2"
-],
-"filament_start_gcode": [
-"; filament start gcode\n"
-],
-"filament_end_gcode": [
-"; filament end gcode \n\n"
-],
-"filament_multitool_ramming": [
-"1"
-],
-"filament_multitool_ramming_flow": [
-"3.2"
-],
-"filament_multitool_ramming_volume": [
-"0.1"
-],
-"filament_vendor": [
-"Generic"
-],
-"filament_retract_length_toolchange": [
-"2"
-],
-"filament_deretraction_speed": [
-"20"
-],
-"filament_retraction_length": [
-"1.5"
-],
-"filament_retraction_speed": [
-"20"
-],
-"pressure_advance": [
-"0.4"
-],
-"graphic_effect_plate_temp": [
-"35"
-],
-"graphic_effect_plate_temp_initial_layer": [
-"35"
-],
-"complete_print_exhaust_fan_speed": [
-"70"
-],
-"cool_plate_temp": [
-"30"
-],
-"cool_plate_temp_initial_layer": [
-"30"
-],
-"during_print_exhaust_fan_speed": [
-"70"
-],
-"eng_plate_temp": [
-"30"
-],
-"eng_plate_temp_initial_layer": [
-"30"
-],
-"fan_max_speed": [
-"100"
-],
-"fan_min_speed": [
-"100"
-],
-"filament_cooling_final_speed": [
-"3.4"
-],
-"filament_cooling_initial_speed": [
-"2.2"
-],
-"filament_cooling_moves": [
-"4"
-],
-"filament_cost": [
-"20"
-],
-"filament_density": [
-"1.24"
-],
-"filament_flow_ratio": [
-"1"
-],
-"filament_flow_support": [
-"standard"
-],
-"filament_loading_speed": [
-"28"
-],
-"filament_loading_speed_start": [
-"3"
-],
-"filament_minimal_purge_on_wipe_tower": [
-"15"
-],
-"filament_notes": [
-""
-],
-"filament_retract_when_changing_layer": [
-"nil"
-],
-"filament_settings_id": [
-"Generic TPU"
-],
-"filament_unloading_speed": [
-"90"
-],
-"filament_unloading_speed_start": [
-"100"
-],
-"filament_z_hop": [
-"nil"
-],
-"filament_z_hop_types": [
-"nil"
-],
-"hot_plate_temp": [
-"35"
-],
-"hot_plate_temp_initial_layer": [
-"35"
-],
-"nozzle_temperature": [
-"240"
-],
-"nozzle_temperature_initial_layer": [
-"240"
-],
-"overhang_fan_speed": [
-"100"
-],
-"pellet_flow_coefficient": [
-"0.4157"
-],
-"slow_down_for_layer_cooling": [
-"1"
-],
-"supertack_plate_temp": [
-"35"
-],
-"supertack_plate_temp_initial_layer": [
-"35"
-],
-"temperature_vitrification": [
-"30"
-],
-"textured_plate_temp": [
-"35"
-],
-"textured_plate_temp_initial_layer": [
-"35"
-],
-"filament_ids": [
-"GFSR99"
-]
-},
-"Generic TPU 95A HF": {
+"Generic TPU 95A HF @U1 0.4 nozzle": {
 "activate_air_filtration": [
 "0"
 ],
@@ -5944,7 +5630,7 @@
 "standard"
 ],
 "filament_settings_id": [
-"Generic TPU 95A HF"
+"Generic TPU 95A HF @U1 0.4 nozzle"
 ],
 "filament_z_hop_types": [
 "nil"
@@ -5962,7 +5648,321 @@
 "GFSU00_00"
 ]
 },
-"Polymaker General PLA Family @U1": {
+"Generic TPU @U1 0.4 nozzle": {
+"activate_air_filtration": [
+"0"
+],
+"activate_chamber_temp_control": [
+"0"
+],
+"adaptive_pressure_advance": [
+"0"
+],
+"adaptive_pressure_advance_bridges": [
+"0"
+],
+"adaptive_pressure_advance_model": [
+"0,0,0\n0,0,0"
+],
+"adaptive_pressure_advance_overhangs": [
+"0"
+],
+"additional_cooling_fan_speed": [
+"70"
+],
+"chamber_temperature": [
+"0"
+],
+"close_fan_the_first_x_layers": [
+"1"
+],
+"default_filament_colour": [
+""
+],
+"dont_slow_down_outer_wall": [
+"0"
+],
+"enable_overhang_bridge_fan": [
+"1"
+],
+"enable_pressure_advance": [
+"0"
+],
+"fan_cooling_layer_time": [
+"100"
+],
+"filament_adhesiveness_category": [
+"600"
+],
+"filament_diameter": [
+"1.75"
+],
+"filament_is_high_temperature": [
+"0"
+],
+"filament_is_support": [
+"0"
+],
+"filament_long_retractions_when_cut": [
+"nil"
+],
+"filament_ramming_parameters": [
+"120 100 6.6 6.8 7.2 7.6 7.9 8.2 8.7 9.4 9.9 10.0| 0.05 6.6 0.45 6.8 0.95 7.8 1.45 8.3 1.95 9.7 2.45 10 2.95 7.6 3.45 7.6 3.95 7.6 4.45 7.6 4.95 7.6"
+],
+"filament_retract_before_wipe": [
+"nil"
+],
+"filament_retract_lift_above": [
+"nil"
+],
+"filament_retract_lift_below": [
+"nil"
+],
+"filament_retract_lift_enforce": [
+"nil"
+],
+"filament_retract_restart_extra": [
+"nil"
+],
+"filament_retract_restart_extra_toolchange": [
+"nil"
+],
+"filament_retraction_distances_when_cut": [
+"nil"
+],
+"filament_retraction_minimum_travel": [
+"nil"
+],
+"filament_shrink": [
+"100%"
+],
+"filament_shrinkage_compensation_z": [
+"100%"
+],
+"filament_soluble": [
+"0"
+],
+"filament_stamping_distance": [
+"0"
+],
+"filament_stamping_loading_speed": [
+"0"
+],
+"filament_toolchange_delay": [
+"0"
+],
+"filament_tower_ironing_area": [
+"4"
+],
+"filament_type": [
+"TPU"
+],
+"filament_wipe": [
+"nil"
+],
+"filament_wipe_distance": [
+"nil"
+],
+"full_fan_speed_layer": [
+"0"
+],
+"idle_temperature": [
+"0"
+],
+"internal_bridge_fan_speed": [
+"-1"
+],
+"ironing_fan_speed": [
+"-1"
+],
+"nozzle_temperature_range_high": [
+"250"
+],
+"nozzle_temperature_range_low": [
+"200"
+],
+"overhang_fan_threshold": [
+"95%"
+],
+"reduce_fan_stop_start_freq": [
+"1"
+],
+"required_nozzle_HRC": [
+"3"
+],
+"slow_down_layer_time": [
+"8"
+],
+"slow_down_min_speed": [
+"10"
+],
+"support_material_interface_fan_speed": [
+"-1"
+],
+"textured_cool_plate_temp": [
+"40"
+],
+"textured_cool_plate_temp_initial_layer": [
+"40"
+],
+"filament_max_volumetric_speed": [
+"3.2"
+],
+"filament_start_gcode": [
+"; filament start gcode\n"
+],
+"filament_end_gcode": [
+"; filament end gcode \n\n"
+],
+"filament_multitool_ramming": [
+"1"
+],
+"filament_multitool_ramming_flow": [
+"3.2"
+],
+"filament_multitool_ramming_volume": [
+"0.1"
+],
+"filament_vendor": [
+"Generic"
+],
+"filament_retract_length_toolchange": [
+"2"
+],
+"filament_deretraction_speed": [
+"20"
+],
+"filament_retraction_length": [
+"1.5"
+],
+"filament_retraction_speed": [
+"20"
+],
+"pressure_advance": [
+"0.4"
+],
+"graphic_effect_plate_temp": [
+"35"
+],
+"graphic_effect_plate_temp_initial_layer": [
+"35"
+],
+"complete_print_exhaust_fan_speed": [
+"70"
+],
+"cool_plate_temp": [
+"30"
+],
+"cool_plate_temp_initial_layer": [
+"30"
+],
+"during_print_exhaust_fan_speed": [
+"70"
+],
+"eng_plate_temp": [
+"30"
+],
+"eng_plate_temp_initial_layer": [
+"30"
+],
+"fan_max_speed": [
+"100"
+],
+"fan_min_speed": [
+"100"
+],
+"filament_cooling_final_speed": [
+"3.4"
+],
+"filament_cooling_initial_speed": [
+"2.2"
+],
+"filament_cooling_moves": [
+"4"
+],
+"filament_cost": [
+"20"
+],
+"filament_density": [
+"1.24"
+],
+"filament_flow_ratio": [
+"1"
+],
+"filament_flow_support": [
+"standard"
+],
+"filament_loading_speed": [
+"28"
+],
+"filament_loading_speed_start": [
+"3"
+],
+"filament_minimal_purge_on_wipe_tower": [
+"15"
+],
+"filament_notes": [
+""
+],
+"filament_retract_when_changing_layer": [
+"nil"
+],
+"filament_settings_id": [
+"Generic TPU @U1 0.4 nozzle"
+],
+"filament_unloading_speed": [
+"90"
+],
+"filament_unloading_speed_start": [
+"100"
+],
+"filament_z_hop": [
+"nil"
+],
+"filament_z_hop_types": [
+"nil"
+],
+"hot_plate_temp": [
+"35"
+],
+"hot_plate_temp_initial_layer": [
+"35"
+],
+"nozzle_temperature": [
+"240"
+],
+"nozzle_temperature_initial_layer": [
+"240"
+],
+"overhang_fan_speed": [
+"100"
+],
+"pellet_flow_coefficient": [
+"0.4157"
+],
+"slow_down_for_layer_cooling": [
+"1"
+],
+"supertack_plate_temp": [
+"35"
+],
+"supertack_plate_temp_initial_layer": [
+"35"
+],
+"temperature_vitrification": [
+"30"
+],
+"textured_plate_temp": [
+"35"
+],
+"textured_plate_temp_initial_layer": [
+"35"
+],
+"filament_ids": [
+"GFSR99"
+]
+},
+"Polymaker General PLA Family @U1 0.4 nozzle": {
 "filament_adhesiveness_category": [
 "100"
 ],
@@ -5973,7 +5973,7 @@
 "15"
 ],
 "filament_settings_id": [
-"Polymaker General PLA Family @U1"
+"Polymaker General PLA Family @U1 0.4 nozzle"
 ],
 "filament_vendor": [
 "Polymaker"
@@ -6276,7 +6276,7 @@
 "POLY_GENERAL_PLA_U1_001"
 ]
 },
-"Polymaker Silk PLA Family @U1": {
+"Polymaker Silk PLA Family @U1 0.4 nozzle": {
 "activate_air_filtration": [
 "0"
 ],
@@ -6428,7 +6428,7 @@
 "1.34"
 ],
 "filament_settings_id": [
-"Polymaker Silk PLA Family @U1"
+"Polymaker Silk PLA Family @U1 0.4 nozzle"
 ],
 "filament_vendor": [
 "Polymaker"
@@ -6590,7 +6590,7 @@
 "POLY_SILK_PLA_U1_001"
 ]
 },
-"Polymaker Tough PLA Family @U1": {
+"Polymaker Tough PLA Family @U1 0.4 nozzle": {
 "filament_adhesiveness_category": [
 "100"
 ],
@@ -6601,7 +6601,7 @@
 "0.96"
 ],
 "filament_settings_id": [
-"Polymaker Tough PLA Family @U1"
+"Polymaker Tough PLA Family @U1 0.4 nozzle"
 ],
 "filament_vendor": [
 "Polymaker"
@@ -7157,7 +7157,7 @@
 "1"
 ],
 "filament_minimal_purge_on_wipe_tower": [
-"30",
+"15",
 "15"
 ],
 "filament_multitool_ramming": [
@@ -7501,7 +7501,7 @@
 "1"
 ],
 "filament_minimal_purge_on_wipe_tower": [
-"50",
+"15",
 "15"
 ],
 "filament_multitool_ramming": [
@@ -7561,6 +7561,194 @@
 ],
 "filament_ids": [
 "25418661980"
+]
+},
+"Snapmaker Nylon @U1 0.4 nozzle": {
+"filament_type": [
+"PA"
+],
+"filament_vendor": [
+"Snapmaker"
+],
+"activate_air_filtration": [
+"1"
+],
+"additional_cooling_fan_speed": [
+"0"
+],
+"close_fan_the_first_x_layers": [
+"3"
+],
+"complete_print_exhaust_fan_speed": [
+"70"
+],
+"cool_plate_temp": [
+"0"
+],
+"cool_plate_temp_initial_layer": [
+"0"
+],
+"during_print_exhaust_fan_speed": [
+"70"
+],
+"enable_pressure_advance": [
+"0"
+],
+"eng_plate_temp": [
+"100"
+],
+"eng_plate_temp_initial_layer": [
+"100"
+],
+"fan_cooling_layer_time": [
+"65"
+],
+"fan_max_speed": [
+"85"
+],
+"fan_min_speed": [
+"40"
+],
+"filament_adhesiveness_category": [
+"400"
+],
+"filament_cost": [
+"20"
+],
+"filament_density": [
+"1.04"
+],
+"filament_deretraction_speed": [
+"nil"
+],
+"filament_end_gcode": [
+""
+],
+"filament_flow_ratio": [
+"1"
+],
+"filament_is_high_temperature": [
+"1"
+],
+"filament_long_retractions_when_cut": [
+"nil"
+],
+"filament_max_volumetric_speed": [
+"12"
+],
+"filament_minimal_purge_on_wipe_tower": [
+"15"
+],
+"filament_multitool_ramming": [
+"1"
+],
+"filament_multitool_ramming_flow": [
+"12"
+],
+"filament_multitool_ramming_volume": [
+"0.5"
+],
+"filament_retract_before_wipe": [
+"nil"
+],
+"filament_retract_length_toolchange": [
+"10"
+],
+"filament_retract_lift_above": [
+"nil"
+],
+"filament_retract_lift_below": [
+"nil"
+],
+"filament_retract_lift_enforce": [
+"nil"
+],
+"filament_retract_restart_extra": [
+"nil"
+],
+"filament_retract_restart_extra_toolchange": [
+"nil"
+],
+"filament_retract_when_changing_layer": [
+"nil"
+],
+"filament_retraction_distances_when_cut": [
+"nil"
+],
+"filament_retraction_length": [
+"nil"
+],
+"filament_retraction_minimum_travel": [
+"nil"
+],
+"filament_retraction_speed": [
+"nil"
+],
+"filament_settings_id": [
+"Snapmaker Nylon @U1 0.4 nozzle"
+],
+"filament_start_gcode": [
+""
+],
+"filament_wipe": [
+"nil"
+],
+"filament_wipe_distance": [
+"nil"
+],
+"filament_z_hop": [
+"nil"
+],
+"filament_z_hop_types": [
+"nil"
+],
+"hot_plate_temp": [
+"100"
+],
+"hot_plate_temp_initial_layer": [
+"100"
+],
+"nozzle_temperature": [
+"260"
+],
+"nozzle_temperature_initial_layer": [
+"260"
+],
+"nozzle_temperature_range_high": [
+"280"
+],
+"nozzle_temperature_range_low": [
+"240"
+],
+"overhang_fan_speed": [
+"95"
+],
+"overhang_fan_threshold": [
+"10%"
+],
+"pressure_advance": [
+"0.02"
+],
+"required_nozzle_HRC": [
+"3"
+],
+"slow_down_layer_time": [
+"8"
+],
+"temperature_vitrification": [
+"108"
+],
+"textured_plate_temp": [
+"100"
+],
+"textured_plate_temp_initial_layer": [
+"100"
+],
+"chamber_temperature": [
+"60"
+],
+"filament_ids": [
+"GFN99"
 ]
 },
 "Snapmaker PEBA 90A @U1 0.4 nozzle": {
@@ -7657,6 +7845,12 @@
 "textured_plate_temp_initial_layer": [
 "100"
 ],
+"enable_pressure_advance": [
+"0"
+],
+"filament_flow_support": [
+"standard"
+],
 "filament_settings_id": [
 "Snapmaker PEBA 90A @U1 0.4 nozzle"
 ],
@@ -7664,7 +7858,291 @@
 "SNPPEBA001"
 ]
 },
-"Snapmaker PETG HF": {
+"Snapmaker PETG @U1 0.4 nozzle": {
+"activate_air_filtration": [
+"0"
+],
+"activate_chamber_temp_control": [
+"0"
+],
+"adaptive_pressure_advance": [
+"0"
+],
+"adaptive_pressure_advance_bridges": [
+"0"
+],
+"adaptive_pressure_advance_model": [
+"0,0,0\n0,0,0"
+],
+"adaptive_pressure_advance_overhangs": [
+"0"
+],
+"additional_cooling_fan_speed": [
+"10"
+],
+"chamber_temperature": [
+"0"
+],
+"cool_plate_temp": [
+"0"
+],
+"cool_plate_temp_initial_layer": [
+"0"
+],
+"default_filament_colour": [
+""
+],
+"dont_slow_down_outer_wall": [
+"0"
+],
+"enable_overhang_bridge_fan": [
+"1"
+],
+"fan_cooling_layer_time": [
+"20"
+],
+"filament_adhesiveness_category": [
+"300"
+],
+"filament_deretraction_speed": [
+"nil"
+],
+"filament_diameter": [
+"1.75"
+],
+"filament_is_high_temperature": [
+"0"
+],
+"filament_is_support": [
+"0"
+],
+"filament_notes": [
+""
+],
+"filament_ramming_parameters": [
+"120 100 6.6 6.8 7.2 7.6 7.9 8.2 8.7 9.4 9.9 10.0| 0.05 6.6 0.45 6.8 0.95 7.8 1.45 8.3 1.95 9.7 2.45 10 2.95 7.6 3.45 7.6 3.95 7.6 4.45 7.6 4.95 7.6"
+],
+"filament_retract_before_wipe": [
+"nil"
+],
+"filament_retract_lift_above": [
+"nil"
+],
+"filament_retract_lift_below": [
+"nil"
+],
+"filament_retract_lift_enforce": [
+"nil"
+],
+"filament_retract_restart_extra": [
+"nil"
+],
+"filament_retract_restart_extra_toolchange": [
+"nil"
+],
+"filament_retract_when_changing_layer": [
+"nil"
+],
+"filament_shrink": [
+"100%"
+],
+"filament_shrinkage_compensation_z": [
+"100%"
+],
+"filament_soluble": [
+"0"
+],
+"filament_stamping_distance": [
+"0"
+],
+"filament_stamping_loading_speed": [
+"0"
+],
+"filament_toolchange_delay": [
+"0"
+],
+"filament_tower_ironing_area": [
+"4"
+],
+"filament_type": [
+"PETG"
+],
+"filament_wipe": [
+"nil"
+],
+"filament_wipe_distance": [
+"nil"
+],
+"filament_z_hop": [
+"nil"
+],
+"full_fan_speed_layer": [
+"0"
+],
+"graphic_effect_plate_temp": [
+"0"
+],
+"graphic_effect_plate_temp_initial_layer": [
+"0"
+],
+"idle_temperature": [
+"0"
+],
+"internal_bridge_fan_speed": [
+"-1"
+],
+"ironing_fan_speed": [
+"-1"
+],
+"nozzle_temperature_range_high": [
+"270"
+],
+"reduce_fan_stop_start_freq": [
+"1"
+],
+"required_nozzle_HRC": [
+"3"
+],
+"slow_down_for_layer_cooling": [
+"1"
+],
+"support_material_interface_fan_speed": [
+"-1"
+],
+"textured_cool_plate_temp": [
+"40"
+],
+"textured_cool_plate_temp_initial_layer": [
+"40"
+],
+"filament_vendor": [
+"Snapmaker"
+],
+"close_fan_the_first_x_layers": [
+"3"
+],
+"complete_print_exhaust_fan_speed": [
+"70"
+],
+"during_print_exhaust_fan_speed": [
+"70"
+],
+"enable_pressure_advance": [
+"0"
+],
+"eng_plate_temp": [
+"70"
+],
+"eng_plate_temp_initial_layer": [
+"70"
+],
+"fan_max_speed": [
+"40"
+],
+"fan_min_speed": [
+"20"
+],
+"filament_cost": [
+"24.99"
+],
+"filament_density": [
+"1.28"
+],
+"filament_end_gcode": [
+""
+],
+"filament_flow_ratio": [
+"0.95"
+],
+"filament_flow_support": [
+"standard"
+],
+"filament_long_retractions_when_cut": [
+"nil"
+],
+"filament_max_volumetric_speed": [
+"12"
+],
+"filament_multitool_ramming": [
+"1"
+],
+"filament_multitool_ramming_flow": [
+"20"
+],
+"filament_multitool_ramming_volume": [
+"5"
+],
+"filament_retract_length_toolchange": [
+"5"
+],
+"filament_retraction_distances_when_cut": [
+"nil"
+],
+"filament_retraction_length": [
+"nil"
+],
+"filament_retraction_minimum_travel": [
+"nil"
+],
+"filament_retraction_speed": [
+"nil"
+],
+"filament_settings_id": [
+"Snapmaker PETG @U1 0.4 nozzle"
+],
+"filament_start_gcode": [
+""
+],
+"filament_z_hop_types": [
+"nil"
+],
+"hot_plate_temp": [
+"70"
+],
+"hot_plate_temp_initial_layer": [
+"70"
+],
+"nozzle_temperature": [
+"245"
+],
+"nozzle_temperature_initial_layer": [
+"245"
+],
+"nozzle_temperature_range_low": [
+"230"
+],
+"overhang_fan_threshold": [
+"10%"
+],
+"pressure_advance": [
+"0.02"
+],
+"slow_down_layer_time": [
+"10"
+],
+"slow_down_min_speed": [
+"20"
+],
+"supertack_plate_temp": [
+"60"
+],
+"supertack_plate_temp_initial_layer": [
+"60"
+],
+"temperature_vitrification": [
+"70"
+],
+"textured_plate_temp": [
+"70"
+],
+"textured_plate_temp_initial_layer": [
+"70"
+],
+"filament_ids": [
+"GFG99"
+]
+},
+"Snapmaker PETG HF @U1 0.4 nozzle": {
 "activate_air_filtration": [
 "0"
 ],
@@ -7780,7 +8258,7 @@
 "nil"
 ],
 "filament_settings_id": [
-"Snapmaker PETG HF"
+"Snapmaker PETG HF @U1 0.4 nozzle"
 ],
 "filament_shrink": [
 "100%"
@@ -7882,8 +8360,8 @@
 "30"
 ],
 "filament_minimal_purge_on_wipe_tower": [
-"50",
-"50"
+"15",
+"15"
 ],
 "filament_multitool_ramming": [
 "1",
@@ -7891,11 +8369,11 @@
 ],
 "filament_multitool_ramming_flow": [
 "20",
-"30"
+"45"
 ],
 "filament_multitool_ramming_volume": [
 "5",
-"8"
+"10"
 ],
 "filament_start_gcode": [
 ""
@@ -7922,7 +8400,7 @@
 ],
 "filament_retract_length_toolchange": [
 "5",
-"8"
+"10"
 ],
 "textured_plate_temp": [
 "70"
@@ -7936,7 +8414,7 @@
 ],
 "nozzle_temperature_initial_layer": [
 "245",
-"230"
+"245"
 ],
 "graphic_effect_plate_temp": [
 "0"
@@ -8287,7 +8765,7 @@
 ],
 "pressure_advance": [
 "0.04",
-"0.05"
+"0.038"
 ],
 "slow_down_layer_time": [
 "8"
@@ -8577,7 +9055,8 @@
 "high_flow"
 ],
 "filament_minimal_purge_on_wipe_tower": [
-"30"
+"15",
+"15"
 ],
 "filament_multitool_ramming": [
 "1"
@@ -8638,7 +9117,7 @@
 "9504590820"
 ]
 },
-"Snapmaker PLA Basic @U1": {
+"Snapmaker PLA Basic @U1 0.4 nozzle": {
 "filament_adhesiveness_category": [
 "100"
 ],
@@ -8868,7 +9347,7 @@
 "nil"
 ],
 "filament_settings_id": [
-"Snapmaker PLA Basic @U1"
+"Snapmaker PLA Basic @U1 0.4 nozzle"
 ],
 "filament_shrink": [
 "100%"
@@ -9407,7 +9886,8 @@
 "18"
 ],
 "filament_minimal_purge_on_wipe_tower": [
-"30"
+"15",
+"15"
 ],
 "filament_multitool_ramming": [
 "1"
@@ -9591,7 +10071,296 @@
 "SPGLOW001"
 ]
 },
-"Snapmaker PLA Matte @U1": {
+"Snapmaker PLA Gradient @U1 0.4 nozzle": {
+"filament_adhesiveness_category": [
+"100"
+],
+"filament_type": [
+"PLA"
+],
+"filament_vendor": [
+"Snapmaker"
+],
+"additional_cooling_fan_speed": [
+"100",
+"80"
+],
+"complete_print_exhaust_fan_speed": [
+"70"
+],
+"during_print_exhaust_fan_speed": [
+"70"
+],
+"fan_cooling_layer_time": [
+"100"
+],
+"fan_min_speed": [
+"100"
+],
+"filament_cost": [
+"19.9"
+],
+"filament_density": [
+"1.21"
+],
+"filament_flow_ratio": [
+"0.97",
+"0.98"
+],
+"filament_max_volumetric_speed": [
+"18",
+"22"
+],
+"filament_multitool_ramming": [
+"1"
+],
+"filament_multitool_ramming_flow": [
+"20"
+],
+"filament_multitool_ramming_volume": [
+"0.5"
+],
+"filament_retract_length_toolchange": [
+"10",
+"15"
+],
+"filament_retraction_length": [
+"1",
+"0.8"
+],
+"graphic_effect_plate_temp": [
+"65"
+],
+"graphic_effect_plate_temp_initial_layer": [
+"65"
+],
+"hot_plate_temp": [
+"65"
+],
+"hot_plate_temp_initial_layer": [
+"65"
+],
+"nozzle_temperature": [
+"230"
+],
+"nozzle_temperature_initial_layer": [
+"230"
+],
+"overhang_fan_threshold": [
+"50%"
+],
+"pressure_advance": [
+"0.02",
+"0.023"
+],
+"reduce_fan_stop_start_freq": [
+"1"
+],
+"slow_down_layer_time": [
+"16"
+],
+"slow_down_min_speed": [
+"20"
+],
+"supertack_plate_temp": [
+"40"
+],
+"supertack_plate_temp_initial_layer": [
+"40"
+],
+"temperature_vitrification": [
+"45"
+],
+"textured_plate_temp": [
+"65"
+],
+"textured_plate_temp_initial_layer": [
+"65"
+],
+"filament_deretraction_speed": [
+"nil",
+"nil"
+],
+"filament_retract_before_wipe": [
+"nil"
+],
+"filament_retract_lift_below": [
+"nil"
+],
+"filament_retract_when_changing_layer": [
+"0"
+],
+"filament_retraction_minimum_travel": [
+"nil"
+],
+"filament_wipe": [
+"0"
+],
+"filament_wipe_distance": [
+"nil",
+"nil"
+],
+"filament_z_hop_types": [
+"Auto Lift",
+"Auto Lift"
+],
+"enable_pressure_advance": [
+"0",
+"1"
+],
+"filament_flow_support": [
+"standard",
+"high_flow"
+],
+"filament_settings_id": [
+"Snapmaker PLA Gradient @U1 0.4 nozzle"
+],
+"filament_ids": [
+"2"
+]
+},
+"Snapmaker PLA Marble @U1 0.4 nozzle": {
+"filament_adhesiveness_category": [
+"100"
+],
+"filament_type": [
+"PLA"
+],
+"filament_vendor": [
+"Snapmaker"
+],
+"additional_cooling_fan_speed": [
+"100"
+],
+"complete_print_exhaust_fan_speed": [
+"70"
+],
+"during_print_exhaust_fan_speed": [
+"70"
+],
+"fan_cooling_layer_time": [
+"100"
+],
+"fan_min_speed": [
+"100"
+],
+"filament_cost": [
+"19.9"
+],
+"filament_density": [
+"1.21"
+],
+"filament_flow_ratio": [
+"0.92",
+"0.987"
+],
+"filament_max_volumetric_speed": [
+"20"
+],
+"filament_multitool_ramming": [
+"1"
+],
+"filament_multitool_ramming_flow": [
+"30",
+"40"
+],
+"filament_multitool_ramming_volume": [
+"5",
+"10"
+],
+"filament_retract_length_toolchange": [
+"5",
+"10"
+],
+"filament_retraction_length": [
+"1"
+],
+"graphic_effect_plate_temp": [
+"70"
+],
+"graphic_effect_plate_temp_initial_layer": [
+"70"
+],
+"hot_plate_temp": [
+"65"
+],
+"hot_plate_temp_initial_layer": [
+"65"
+],
+"nozzle_temperature": [
+"220"
+],
+"nozzle_temperature_initial_layer": [
+"220"
+],
+"overhang_fan_threshold": [
+"50%"
+],
+"pressure_advance": [
+"0.016",
+"0.028"
+],
+"reduce_fan_stop_start_freq": [
+"1"
+],
+"slow_down_layer_time": [
+"10"
+],
+"slow_down_min_speed": [
+"20"
+],
+"supertack_plate_temp": [
+"40"
+],
+"supertack_plate_temp_initial_layer": [
+"40"
+],
+"temperature_vitrification": [
+"45"
+],
+"textured_plate_temp": [
+"65"
+],
+"textured_plate_temp_initial_layer": [
+"65"
+],
+"filament_deretraction_speed": [
+"nil",
+"nil"
+],
+"filament_retract_before_wipe": [
+"nil"
+],
+"filament_retract_lift_below": [
+"nil"
+],
+"filament_retraction_minimum_travel": [
+"nil"
+],
+"filament_wipe_distance": [
+"nil",
+"nil"
+],
+"enable_pressure_advance": [
+"0",
+"1"
+],
+"filament_flow_support": [
+"standard",
+"high_flow"
+],
+"filament_z_hop_types": [
+"Slope Lift",
+"Slope Lift"
+],
+"filament_settings_id": [
+"Snapmaker PLA Marble @U1 0.4 nozzle"
+],
+"filament_ids": [
+"3"
+]
+},
+"Snapmaker PLA Matte @U1 0.4 nozzle": {
 "activate_air_filtration": [
 "0"
 ],
@@ -9877,7 +10646,7 @@
 "nil"
 ],
 "filament_settings_id": [
-"Snapmaker PLA Matte @U1"
+"Snapmaker PLA Matte @U1 0.4 nozzle"
 ],
 "filament_stamping_distance": [
 "45"
@@ -9954,10 +10723,12 @@
 "1.21"
 ],
 "filament_flow_ratio": [
-"0.96"
+"0.96",
+"0.97"
 ],
 "filament_max_volumetric_speed": [
-"16"
+"16",
+"40"
 ],
 "filament_multitool_ramming": [
 "1"
@@ -10022,6 +10793,14 @@
 "textured_plate_temp_initial_layer": [
 "65"
 ],
+"enable_pressure_advance": [
+"0",
+"1"
+],
+"filament_flow_support": [
+"standard",
+"high_flow"
+],
 "filament_settings_id": [
 "Snapmaker PLA Rainbow @U1 0.4 nozzle"
 ],
@@ -10029,7 +10808,7 @@
 "SNPPRB001"
 ]
 },
-"Snapmaker PLA Silk @U1": {
+"Snapmaker PLA Silk @U1 0.4 nozzle": {
 "activate_air_filtration": [
 "0"
 ],
@@ -10293,7 +11072,7 @@
 "nil"
 ],
 "filament_settings_id": [
-"Snapmaker PLA Silk @U1"
+"Snapmaker PLA Silk @U1 0.4 nozzle"
 ],
 "filament_start_gcode": [
 ""
@@ -10358,7 +11137,7 @@
 "1195313935011"
 ]
 },
-"Snapmaker PLA SnapSpeed @U1": {
+"Snapmaker PLA SnapSpeed @U1 0.4 nozzle": {
 "activate_air_filtration": [
 "0"
 ],
@@ -10441,7 +11220,7 @@
 "nil"
 ],
 "filament_settings_id": [
-"Snapmaker PLA SnapSpeed @U1"
+"Snapmaker PLA SnapSpeed @U1 0.4 nozzle"
 ],
 "filament_shrink": [
 "100%"
@@ -10689,6 +11468,336 @@
 "119531393501"
 ]
 },
+"Snapmaker PLA Starlight @U1 0.4 nozzle": {
+"filament_adhesiveness_category": [
+"100"
+],
+"filament_type": [
+"PLA"
+],
+"filament_vendor": [
+"Snapmaker"
+],
+"additional_cooling_fan_speed": [
+"70",
+"80"
+],
+"complete_print_exhaust_fan_speed": [
+"70"
+],
+"cool_plate_temp": [
+"60"
+],
+"cool_plate_temp_initial_layer": [
+"60"
+],
+"during_print_exhaust_fan_speed": [
+"70"
+],
+"enable_pressure_advance": [
+"0"
+],
+"eng_plate_temp": [
+"60"
+],
+"eng_plate_temp_initial_layer": [
+"60"
+],
+"fan_max_speed": [
+"100",
+"100"
+],
+"fan_min_speed": [
+"100",
+"100"
+],
+"filament_cost": [
+"25"
+],
+"filament_density": [
+"1.24"
+],
+"filament_end_gcode": [
+"; filament end gcode \n"
+],
+"filament_flow_ratio": [
+"0.98",
+"0.98"
+],
+"filament_minimal_purge_on_wipe_tower": [
+"15",
+"15"
+],
+"filament_multitool_ramming": [
+"1"
+],
+"filament_multitool_ramming_flow": [
+"20",
+"25"
+],
+"filament_multitool_ramming_volume": [
+"10",
+"5"
+],
+"filament_retraction_speed": [
+"nil"
+],
+"filament_start_gcode": [
+""
+],
+"filament_unloading_speed_start": [
+"100"
+],
+"filament_wipe": [
+"nil"
+],
+"filament_z_hop_types": [
+"Slope Lift",
+"Slope Lift"
+],
+"nozzle_temperature_range_high": [
+"240"
+],
+"overhang_fan_threshold": [
+"50%"
+],
+"pellet_flow_coefficient": [
+"0.4157"
+],
+"required_nozzle_HRC": [
+"0"
+],
+"slow_down_layer_time": [
+"8"
+],
+"slow_down_min_speed": [
+"20"
+],
+"temperature_vitrification": [
+"45"
+],
+"textured_plate_temp": [
+"65"
+],
+"textured_plate_temp_initial_layer": [
+"65"
+],
+"dont_slow_down_outer_wall": [
+"0"
+],
+"filament_cooling_final_speed": [
+"3.4"
+],
+"filament_cooling_initial_speed": [
+"2.2"
+],
+"filament_cooling_moves": [
+"4"
+],
+"filament_loading_speed": [
+"28"
+],
+"filament_loading_speed_start": [
+"3"
+],
+"filament_max_volumetric_speed": [
+"18",
+"12"
+],
+"filament_retract_length_toolchange": [
+"10",
+"5"
+],
+"filament_retraction_length": [
+"0.8",
+"0.2"
+],
+"filament_unloading_speed": [
+"90"
+],
+"hot_plate_temp": [
+"65"
+],
+"hot_plate_temp_initial_layer": [
+"65"
+],
+"nozzle_temperature": [
+"220",
+"230"
+],
+"nozzle_temperature_initial_layer": [
+"220",
+"230"
+],
+"pressure_advance": [
+"0.015",
+"0.015"
+],
+"graphic_effect_plate_temp": [
+"65"
+],
+"graphic_effect_plate_temp_initial_layer": [
+"65"
+],
+"filament_flow_support": [
+"standard",
+"high_flow"
+],
+"supertack_plate_temp": [
+"40"
+],
+"supertack_plate_temp_initial_layer": [
+"40"
+],
+"filament_settings_id": [
+"Snapmaker PLA Starlight @U1 0.4 nozzle"
+],
+"activate_air_filtration": [
+"0"
+],
+"activate_chamber_temp_control": [
+"0"
+],
+"adaptive_pressure_advance": [
+"0"
+],
+"adaptive_pressure_advance_bridges": [
+"0"
+],
+"adaptive_pressure_advance_model": [
+"0,0,0\n0,0,0"
+],
+"adaptive_pressure_advance_overhangs": [
+"0"
+],
+"chamber_temperature": [
+"0"
+],
+"close_fan_the_first_x_layers": [
+"1"
+],
+"default_filament_colour": [
+""
+],
+"enable_overhang_bridge_fan": [
+"1"
+],
+"fan_cooling_layer_time": [
+"100"
+],
+"filament_deretraction_speed": [
+"nil"
+],
+"filament_diameter": [
+"1.75"
+],
+"filament_is_high_temperature": [
+"0"
+],
+"filament_is_support": [
+"0"
+],
+"filament_long_retractions_when_cut": [
+"nil"
+],
+"filament_notes": [
+""
+],
+"filament_ramming_parameters": [
+"120 100 6.6 6.8 7.2 7.6 7.9 8.2 8.7 9.4 9.9 10.0| 0.05 6.6 0.45 6.8 0.95 7.8 1.45 8.3 1.95 9.7 2.45 10 2.95 7.6 3.45 7.6 3.95 7.6 4.45 7.6 4.95 7.6"
+],
+"filament_retract_before_wipe": [
+"nil"
+],
+"filament_retract_lift_above": [
+"nil"
+],
+"filament_retract_lift_below": [
+"nil"
+],
+"filament_retract_lift_enforce": [
+"nil"
+],
+"filament_retract_restart_extra": [
+"nil"
+],
+"filament_retract_restart_extra_toolchange": [
+"nil"
+],
+"filament_retract_when_changing_layer": [
+"nil"
+],
+"filament_retraction_distances_when_cut": [
+"nil"
+],
+"filament_retraction_minimum_travel": [
+"nil"
+],
+"filament_shrink": [
+"100%"
+],
+"filament_shrinkage_compensation_z": [
+"100%"
+],
+"filament_soluble": [
+"0"
+],
+"filament_stamping_distance": [
+"0"
+],
+"filament_stamping_loading_speed": [
+"0"
+],
+"filament_toolchange_delay": [
+"0"
+],
+"filament_tower_ironing_area": [
+"4"
+],
+"filament_wipe_distance": [
+"3",
+"3"
+],
+"filament_z_hop": [
+"nil"
+],
+"full_fan_speed_layer": [
+"0"
+],
+"idle_temperature": [
+"0"
+],
+"internal_bridge_fan_speed": [
+"-1"
+],
+"ironing_fan_speed": [
+"-1"
+],
+"nozzle_temperature_range_low": [
+"190"
+],
+"overhang_fan_speed": [
+"100"
+],
+"reduce_fan_stop_start_freq": [
+"1"
+],
+"slow_down_for_layer_cooling": [
+"1"
+],
+"support_material_interface_fan_speed": [
+"-1"
+],
+"textured_cool_plate_temp": [
+"40"
+],
+"textured_cool_plate_temp_initial_layer": [
+"40"
+],
+"filament_ids": [
+"1"
+]
+},
 "Snapmaker PLA Translucent @U1 0.4 nozzle": {
 "filament_adhesiveness_category": [
 "100"
@@ -10821,7 +11930,8 @@
 "12"
 ],
 "filament_minimal_purge_on_wipe_tower": [
-"50"
+"15",
+"15"
 ],
 "filament_multitool_ramming": [
 "1"
@@ -11586,8 +12696,8 @@
 "high_flow"
 ],
 "filament_minimal_purge_on_wipe_tower": [
-"50",
-"50"
+"15",
+"15"
 ],
 "filament_multitool_ramming": [
 "1",
@@ -11655,7 +12765,7 @@
 "GFSL9811"
 ]
 },
-"Snapmaker PVA @U1": {
+"Snapmaker PVA @U1 0.4 nozzle": {
 "filament_adhesiveness_category": [
 "704"
 ],
@@ -11729,7 +12839,8 @@
 "6"
 ],
 "filament_minimal_purge_on_wipe_tower": [
-"20"
+"15",
+"15"
 ],
 "filament_multitool_ramming_flow": [
 "10"
@@ -11745,7 +12856,7 @@
 "nil"
 ],
 "filament_settings_id": [
-"Snapmaker PVA @U1"
+"Snapmaker PVA @U1 0.4 nozzle"
 ],
 "filament_soluble": [
 "0"
@@ -12231,7 +13342,8 @@
 "0.95"
 ],
 "filament_minimal_purge_on_wipe_tower": [
-"20"
+"15",
+"15"
 ],
 "filament_multitool_ramming_flow": [
 "20"
@@ -12283,11 +13395,14 @@
 "pellet_flow_coefficient": [
 "0.4157"
 ],
+"filament_adhesiveness_category": [
+"805"
+],
 "filament_ids": [
 "41460000000"
 ]
 },
-"Snapmaker TPU 90A @U1": {
+"Snapmaker TPU 90A @U1 0.4 nozzle": {
 "activate_air_filtration": [
 "0"
 ],
@@ -12427,7 +13542,7 @@
 "nil"
 ],
 "filament_settings_id": [
-"Snapmaker TPU 90A @U1"
+"Snapmaker TPU 90A @U1 0.4 nozzle"
 ],
 "filament_shrink": [
 "100%"

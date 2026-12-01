@@ -325,17 +325,18 @@ def test_filament_presets(new_session, project):
     s = new_session()
     s.open(project, "Coop.3mf")
     c0 = dict(s.cfg)
-    s.op({"op": "set_filament_preset", "filament": 3, "preset": "Snapmaker TPU 90A @U1"})
+    s.op({"op": "set_filament_preset", "filament": 3, "preset": "Snapmaker TPU 90A @U1 0.4 nozzle"})
     c = s.cfg
     tot = sum(map(int, c["filament_flow_step_size"]))
     assert c["filament_type"][2] == "TPU" and all(len(c[k]) == tot for k in session.FLOW_KEYS if k in c)
     assert s.fil_info()[2]["nozzle"] == "230"
-    s.op({"op": "set_filament_preset", "filament": 3, "preset": "Snapmaker PLA SnapSpeed @U1"})
-    assert all(s.cfg[k] == c0[k] for k in c0), [k for k in c0 if s.cfg[k] != c0[k]]  # back to the original 1:1
+    s.op({"op": "set_filament_preset", "filament": 3, "preset": "Snapmaker PLA SnapSpeed @U1 0.4 nozzle"})
+    same = [k for k in c0 if s.cfg[k] != c0[k]]
+    assert same == ["filament_settings_id"], same  # back to the original 1:1; only the preset name was renamed in 2.4.2
     tpu = {"colour": "#FFFFFF", "type": "TPU", "vendor": "Generic", "sub_type": "90A"}
     s.op({"op": "set_filaments", "filaments": [{}, {}, tpu, {}]})
-    assert s.fil_info()[2]["preset"] == "Generic TPU" and s.fil_info()[2]["type"] == "TPU"
-    s.op({"op": "set_filament_preset", "filament": 3, "preset": "Snapmaker TPU 90A @U1"})
+    assert s.fil_info()[2]["preset"] == "Generic TPU @U1 0.4 nozzle" and s.fil_info()[2]["type"] == "TPU"
+    s.op({"op": "set_filament_preset", "filament": 3, "preset": "Snapmaker TPU 90A @U1 0.4 nozzle"})
     vals = {"filament_max_volumetric_speed": "3.5", "filament_retraction_length": "0.8"}
     s.op({"op": "set_filament_values", "filament": 3, "values": vals})
     s.filament_save(3, "TPU mine")
