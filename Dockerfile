@@ -2,7 +2,7 @@
 # Data (session, history, jobs, presets) lives in /data; models in /data/models unless U1WEB_MODELS says otherwise.
 FROM ubuntu:24.04
 
-ARG ORCA_VERSION=2.4.1
+ARG ORCA_VERSION=2.4.2
 ARG VERSION=dev
 
 # Orca links its GUI libraries even when it only slices on the command line (no display needed).
@@ -11,7 +11,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       libgtk-3-0t64 libwebkit2gtk-4.1-0 libglu1-mesa libgl1 libegl1 libosmesa6 libgl1-mesa-dri libglx-mesa0 \
       libgstreamer1.0-0 libgstreamer-plugins-base1.0-0 libsecret-1-0 \
  && curl -fsSL -o /tmp/orca.AppImage \
-      "https://github.com/Snapmaker/OrcaSlicer/releases/download/v${ORCA_VERSION}/Snapmaker_Orca_Linux_AppImage_Ubuntu2404_V${ORCA_VERSION}.AppImage" \
+      "https://github.com/Snapmaker/OrcaSlicer/releases/download/v${ORCA_VERSION}/Snapmaker_Orca_Linux_ubuntu_2404_V${ORCA_VERSION}.AppImage" \
  && chmod +x /tmp/orca.AppImage && cd /opt && /tmp/orca.AppImage --appimage-extract >/dev/null \
  && mv squashfs-root orca && chmod -R a+rX orca && rm /tmp/orca.AppImage \
  && apt-get purge -y curl && apt-get autoremove -y && rm -rf /var/lib/apt/lists/*

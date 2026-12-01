@@ -67,7 +67,7 @@ example behind the reverse proxy in [deploy/nginx.conf.example](deploy/nginx.con
 
 ### Without Docker
 
-Python 3.11+ with Pillow, plus a Snapmaker Orca 2.4.1+ install (`snapmaker-orca`, from its AppImage):
+Python 3.11+ with Pillow, plus a Snapmaker Orca 2.4.2+ install (`snapmaker-orca`, from its AppImage):
 
 ```sh
 git clone https://github.com/chylek/u1-web-slicer && cd u1-web-slicer
