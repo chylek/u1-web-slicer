@@ -344,8 +344,11 @@ def _do_slice(only=None):
             break
         PROGRESS.update(stage="Starting", plate=i + 1, of=len(todo), t0=time.time())
         res, g = slice_plate(p)
-        if res.get("ok"):
-            S.after_slice(res, g, store=False, plate=p)  # preview data + real wipe tower footprint
+        if res.get("ok") and S.after_slice(res, g, store=False, plate=p):  # preview data + real tower footprint
+            rev0 = S.rev  # the tower's brim stuck out of the bed: it was moved inside (not a user edit), slice again
+            res, g = slice_plate(p)
+            if res.get("ok") and S.after_slice(res, g, store=False, plate=p):
+                res.update(ok=False, error="The prime tower still sticks out of the bed: move it inward, slice again")
         plates.append(res)
     if ABORT.is_set():
         PROGRESS["stage"] = ""

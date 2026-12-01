@@ -630,3 +630,32 @@ def test_gradient_squeezed_into_printable_swing(new_session):
     s.op({"op": "set_global", "settings": {"layer_height": "0.2"}})
     assert s._mix_printable().endswith("r1/0.7400/0.2600"), s._mix_printable()  # 80..20 %
     assert s.st["mix"].endswith("r1/0.9000/0.1000")  # the project keeps what the user asked for
+
+
+def test_tower_brim_off_bed_is_caught_after_slice(new_session, tmp_path):
+    """the 2026-12-01 failed print: corner placement used a body-only footprint, the first-layer brim hung ~4 mm past
+    the bed edge, Orca didn't complain. The learned footprint must include the brim and push the tower back inside."""
+    s = new_session()
+    s.op({"op": "add_primitive", "shape": "box", "size": [10, 10, 10], "ext": 2})
+    s.op({"op": "add_primitive", "shape": "box", "size": [10, 10, 10], "ext": 3})
+    b = s.st["bed"]
+    wx, wy = b["x1"] - 38, b["y1"] - 38  # body (+0..+36) fits, brim (-5..+42) doesn't
+    s.op({"op": "set_wipe", "x": wx, "y": wy, "plate": 1})
+    assert s.wipe_xy(1) == (wx, wy)
+
+    def gcode(ox, oy):  # first layer = body + 6 mm brim, layers 1-8 = 36 mm body
+        sq = lambda z, d: (
+            [f";Z:{z}", ";HEIGHT:0.2", ";TYPE:Prime tower", f"G0 X{ox - d} Y{oy - d}"]
+            + [f"G1 X{ox + a} Y{oy + c} E1" for a, c in ((36 + d, -d), (36 + d, 36 + d), (-d, 36 + d), (-d, -d))]
+        )
+        g = tmp_path / "plate_1.gcode"
+        g.write_text("\n".join(x for i in range(9) for x in sq(round(0.2 + 0.2 * i, 2), 6 if i == 0 else 0)) + "\n")
+        return g
+
+    assert s.after_slice({"ok": True}, gcode(wx, wy), store=False, plate=1) is True
+    f, (x, y) = s.st["wipe"]["fp"], s.wipe_xy(1)
+    assert f[1] >= 42 and f[0] <= -6  # brim learned
+    assert x + f[0] >= b["x0"] and x + f[1] <= b["x1"] and y + f[2] >= b["y0"] and y + f[3] <= b["y1"]
+    s.op({"op": "set_wipe", "x": 100, "y": 100, "plate": 1})
+    g = gcode(100, 100)  # inside the bed: nothing to do
+    assert s.after_slice({"ok": True}, g, store=False, plate=1) is False

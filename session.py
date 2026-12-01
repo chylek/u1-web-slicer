@@ -557,7 +557,9 @@ class Session:
                 }
             )
         w = ui["wipe"]
-        w["fp"] = [-5, w["w"] * 1.55 + 4, -5, w["w"] * 1.55 + 4]  # real tower ~1.55x nominal width + brim
+        # ponytail: pre-slice guess. Real towers incl. brim measured -5..+42 (2 colours) to +55 (4 colours) at
+        # width 30; after_slice() replaces it with the real G-code footprint
+        w["fp"] = [-6, w["w"] * 1.85, -6, w["w"] * 1.85]
         self.st = {
             "rev": self.rev,
             "name": Path(name).stem if name != "new" else "",
@@ -1150,7 +1152,7 @@ class Session:
                 self.translate(o, ox + px - q[0], oy + (H - py) - (q[3] - q[2]) - q[2])
             if need:
                 self._set_wipe_xy(  # back edge, away from the door (front = low y)
-                    p, min(ox + W + GAP - f[0], b["x1"] - 2 - f[1]), b["y1"] - 2 - f[3]
+                    p, min(ox + W + GAP - f[0], b["x1"] - 3 - f[1]), b["y1"] - 3 - f[3]
                 )
             used.add(p)
             p = (p + 1) if spill_to is None else spill_to
@@ -1258,15 +1260,23 @@ class Session:
             if not known:
                 self._set_wipe_xy(p, wx, wy)
             return ""
-        f, gap = w["fp"], 4
+        f, gap, m = w["fp"], 4, 3  # m: bed margin; Orca shifts the real tower ~2 mm with its position
         boxes = [self.bbox(o) for o in objs]
-        free = lambda x, y: all(
-            x + f[1] + gap <= q[0] or x + f[0] - gap >= q[1] or y + f[3] + gap <= q[2] or y + f[2] - gap >= q[3]
-            for q in boxes
+        free = lambda x, y: (
+            (
+                x + f[0] >= b["x0"] + m
+                and x + f[1] <= b["x1"] - m
+                and y + f[2] >= b["y0"] + m
+                and y + f[3] <= b["y1"] - m
+            )
+            and all(
+                x + f[1] + gap <= q[0] or x + f[0] - gap >= q[1] or y + f[3] + gap <= q[2] or y + f[2] - gap >= q[3]
+                for q in boxes
+            )
         )
         if known and free(wx, wy):
             return ""
-        xs, ys = (b["x0"] + 2 - f[0], b["x1"] - 2 - f[1]), (b["y0"] + 2 - f[2], b["y1"] - 2 - f[3])
+        xs, ys = (b["x0"] + m - f[0], b["x1"] - m - f[1]), (b["y0"] + m - f[2], b["y1"] - m - f[3])
         corners = [(x, y) for y in ys[::-1] for x in xs[::-1]]  # back-right, back-left, front-right, front-left
         best = next((c for c in corners if free(*c)), None)
         if not best:
@@ -2296,7 +2306,9 @@ class Session:
 
     def after_slice(self, res, gcode, store=True, plate=1):
         """per plate (store=False): preview data + learn the real wipe tower footprint from the G-code; "
-        "store=True: keep the result"""
+        "store=True: keep the result. Returns True when the tower (brim included) stuck out of the bed and was
+        moved back inside: Orca doesn't flag that, the printer fails mid-print -> slice that plate again"""
+        moved = False
         with self.lock:
             if gcode is not None and res.get("ok"):
                 meta, b = gcodeprev.parse(gcode)
@@ -2313,6 +2325,12 @@ class Session:
                 if meta.get("tower") and w["enabled"]:
                     t, (wx, wy) = meta["tower"], self.wipe_xy(plate)
                     w["fp"] = [t[0] - wx, t[1] - wx, t[2] - wy, t[3] - wy]
+                    b = self.st["bed"]
+                    if t[0] < b["x0"] or t[1] > b["x1"] or t[2] < b["y0"] or t[3] > b["y1"]:
+                        moved = self._fix_wipe_plate(plate) != ""
+                        if moved:
+                            self._commit(record=False)
             if store:
                 self.st["result"] = res
                 self._commit(record=False)
+        return moved

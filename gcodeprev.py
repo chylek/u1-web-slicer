@@ -38,7 +38,7 @@ def parse(path):
     tool, typ, rel_e, layer, h = 0, len(TYPES) - 1, True, -1, 0.2
     q = lambda v: max(-32768, min(32767, int(round(v * 100))))
 
-    tx, ty = [], []  # prime tower extents (layers > 5) -> real footprint for the UI
+    tx, ty, base = [], [], []  # prime tower extents: body (layers > 5) + brim/cone base (layers <= 5)
 
     def seg(x0, y0, x1, y1):
         zh = (max(0, q(z)), min(65535, round(h * 1000)))
@@ -46,6 +46,8 @@ def parse(path):
         if typ == PT and layer > 5:
             tx.extend((x0, x1))
             ty.extend((y0, y1))
+        elif typ == PT and layer >= 0:
+            base.append((x0, y0, x1, y1))
 
     with open(path, errors="ignore") as f:
         for line in f:
@@ -104,6 +106,12 @@ def parse(path):
                 z = a["Z"]
     pc = lambda a, p: sorted(a)[int((len(a) - 1) * p)]
     tower = [pc(tx, 0.01), pc(tx, 0.99), pc(ty, 0.01), pc(ty, 0.99)] if tx else None
+    if tower:  # the brim/cone base is the widest part: grow by first-layer segments near the body
+        # (far ones are travel-with-E to the objects that still carry ;TYPE:Prime tower)
+        x0, x1, y0, y1 = tower
+        for a, b, c, d in base:
+            if min(a, c) > x0 - 15 and max(a, c) < x1 + 15 and min(b, d) > y0 - 15 and max(b, d) < y1 + 15:
+                tower = [min(tower[0], a, c), max(tower[1], a, c), min(tower[2], b, d), max(tower[3], b, d)]
     return {"layers": zs, "types": TYPES, "count": len(recs) // 16, "rec": 16, "tower": tower}, bytes(recs)
 
 
