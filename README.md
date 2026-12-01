@@ -17,12 +17,13 @@ It is deliberately not a universal slicer: the printer profile, presets and prin
   support blockers/enforcers (each volume can be moved / rotated / scaled on its own with the gizmo), primitives;
   an accessory placed floating on a model (a hat) is merged into it when slicing.
 - **Colour**: filament per object or part, colour painting with Orca-compatible paint trees (brush and fill),
-  Full Spectrum mixes of 2-4 filaments with pigment-accurate preview, mapping a model's colours onto the
+  Full Spectrum mixes of 2-4 filaments with pigment-accurate preview, Z-gradient mixes (colour fades with height), mapping a model's colours onto the
   filaments loaded in the printer (CIEDE2000).
 - **Settings**: all ~300 Orca print settings with search, help texts and basic/advanced levels; built-in U1
   process and filament presets; your own profiles. Switching profile keeps your own changes on request.
 - **Slicing**: Snapmaker Orca CLI per plate, live progress, time and filament use, 3D G-code layer preview
-  (shaded extrusion beads), thumbnails embedded for the printer screen, automatic prime tower placement.
+  (shaded extrusion beads), thumbnails embedded for the printer screen, automatic prime tower placement (brim included,
+  kept on the bed: an overflowing tower is moved in and the plate re-sliced).
 - **Printer**: status, temperatures, RFID filament colours, camera with ETA, upload or upload-and-print.
 - **Undo/redo** for every edit, shared across all clients and persisted on disk.
 - **MCP server** with 45 tools so an AI agent can inspect and edit the same session the user sees.
@@ -80,16 +81,16 @@ A systemd unit is in [deploy/u1web.service](deploy/u1web.service).
 
 Environment variables (in Docker: the `environment:` block), or a `.env` file next to `server.py` for a checkout:
 
-| Variable | Default | Meaning |
-|---|---|---|
-| `U1WEB_DATA` | `/data` in Docker, else `~/.local/share/u1web` | jobs, session state, undo history, user presets |
-| `U1WEB_MODELS` | `<data>/models` | folder of model subfolders; saved projects go to `<models>/u1web/` |
-| `U1WEB_PORT` | `3060` | HTTP port |
-| `U1WEB_ORCA_CONTAINER` | empty | run the Orca CLI in another container via `docker exec` instead of locally |
-| `U1WEB_DATA_IN_CONTAINER` | `/jobs` | where `U1WEB_DATA` is mounted inside that container |
-| `U1WEB_ORCA_BIN` | `/opt/orca/bin/snapmaker-orca` | slicer executable |
-| `U1_HOST` | unset | printer Moonraker `host:port`, e.g. `192.168.1.10:7125` |
-| `U1WEB_URL` | `http://127.0.0.1:<port>` | where the MCP server finds the web server |
+| Variable                  | Default                                        | Meaning                                                                    |
+| ------------------------- | ---------------------------------------------- | -------------------------------------------------------------------------- |
+| `U1WEB_DATA`              | `/data` in Docker, else `~/.local/share/u1web` | jobs, session state, undo history, user presets                            |
+| `U1WEB_MODELS`            | `<data>/models`                                | folder of model subfolders; saved projects go to `<models>/u1web/`         |
+| `U1WEB_PORT`              | `3060`                                         | HTTP port                                                                  |
+| `U1WEB_ORCA_CONTAINER`    | empty                                          | run the Orca CLI in another container via `docker exec` instead of locally |
+| `U1WEB_DATA_IN_CONTAINER` | `/jobs`                                        | where `U1WEB_DATA` is mounted inside that container                        |
+| `U1WEB_ORCA_BIN`          | `/opt/orca/bin/snapmaker-orca`                 | slicer executable                                                          |
+| `U1_HOST`                 | unset                                          | printer Moonraker `host:port`, e.g. `192.168.1.10:7125`                    |
+| `U1WEB_URL`               | `http://127.0.0.1:<port>`                      | where the MCP server finds the web server                                  |
 
 ## Security model
 
@@ -108,7 +109,11 @@ zips are limited to 2000 files / 1 GB, starting a print is refused while the pri
 your client, for example Claude Code's `.mcp.json`:
 
 ```json
-{"mcpServers": {"u1web": {"type": "stdio", "command": "docker", "args": ["exec", "-i", "u1web", "python3", "mcp_server.py"]}}}
+{
+  "mcpServers": {
+    "u1web": {"type": "stdio", "command": "docker", "args": ["exec", "-i", "u1web", "python3", "mcp_server.py"]}
+  }
+}
 ```
 
 From a checkout, use `"command": "python3", "args": ["/path/to/u1-web-slicer/mcp_server.py"]` instead.
