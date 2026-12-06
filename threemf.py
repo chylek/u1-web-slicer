@@ -349,6 +349,47 @@ def primitive(shape, size, name=None):
     return {"name": nm, "parts": [{"name": nm, "verts": vs, "tris": ts, "paint": None, "type": "normal_part"}]}
 
 
+def shells(part):
+    """a part's disconnected shells (triangles sharing a vertex position) as separate parts, largest first;
+    paint follows its triangles. One shell -> [part] unchanged."""
+    V, T = part["verts"], part["tris"]
+    weld, canon = {}, []
+    for v in V:
+        canon.append(weld.setdefault(tuple(round(c, 4) for c in v), len(weld)))
+    up = list(range(len(weld)))
+
+    def root(x):
+        while up[x] != x:
+            up[x] = up[up[x]]
+            x = up[x]
+        return x
+
+    for t in T:
+        a = root(canon[t[0]])
+        for i in t[1:]:
+            b = root(canon[i])
+            if a != b:
+                up[b] = a
+    groups = {}
+    for n, t in enumerate(T):
+        groups.setdefault(root(canon[t[0]]), []).append(n)
+    if len(groups) < 2:
+        return [part]
+    out = []
+    paint = part.get("paint")
+    for k, ts in enumerate(sorted(groups.values(), key=len, reverse=True), 1):
+        remap, vs = {}, []
+        for n in ts:
+            for i in T[n]:
+                if i not in remap:
+                    remap[i] = len(vs)
+                    vs.append(V[i])
+        tris = [tuple(remap[i] for i in T[n]) for n in ts]
+        pa = [paint[n] for n in ts] if paint else None
+        out.append(dict(part, name=f"{part['name']} {k}", verts=vs, tris=tris, paint=pa if pa and any(pa) else None))
+    return out
+
+
 def centred(geo):
     allv = [v for p in geo["parts"] for v in p["verts"]]
     cx = (min(v[0] for v in allv) + max(v[0] for v in allv)) / 2

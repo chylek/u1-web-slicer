@@ -26,6 +26,7 @@ const ICONS = {
   scale: 'M4 14v6h6M4 20l6-6M20 10V4h-6M20 4l-6 6M14 20h6v-6',
   dropb: 'M3 21h18M12 3v11M8 10l4 4 4-4M6 17h12',
   copy: 'M9 9h11v11H9zM5 15H4V4h11v1',
+  split: 'M3 8h7v8H3zM14 8h7v8h-7zM12 4v16',
   trash: 'M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3',
   x: 'M6 6l12 12M18 6L6 18',
   cam: 'M3 8h4l2-3h6l2 3h4v11H3zM12 10a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7z',
@@ -3156,6 +3157,23 @@ $('rail').onclick = async (e) => {
   if (a === 'drop') {
     const r = await op({op: 'drop', id: o.id});
     return r?.msg && toast(r.msg);
+  }
+  if (a === 'split') {
+    const box = el('div');
+    box.append(el('p', null, 'Disconnected pieces of this model become…'));
+    for (const [to, label] of [
+      ['objects', 'Separate objects'],
+      ['parts', 'Parts of this object'],
+    ]) {
+      const b = el('button', 'btn2', label);
+      b.onclick = async () => {
+        closeModal();
+        const r = await op({op: 'split', id: o.id, to});
+        if (r?.msg) toast(r.msg);
+      };
+      box.append(b, ' ');
+    }
+    return modal('Split ' + o.name, box);
   }
   const r = await op(a === 'del' ? {op: 'del', id: o.id} : {op: 'dup', id: o.id, arrange: false});
   if (r?.msg) toast(r.msg);

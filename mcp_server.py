@@ -223,6 +223,12 @@ TOOLS = {
         {"object": OBJ, "count": {"type": "integer", "default": 1}},
         lambda a: op(op="dup", id=a["object"], count=a.get("count", 1)),
     ),
+    "split_object": (
+        "Split an object's disconnected pieces (e.g. a multi-part STL plate) into separate objects (default, each "
+        "dropped to the bed, modifiers stay with the largest) or into parts of the same object.",
+        {"object": OBJ, "to": {"type": "string", "enum": ["objects", "parts"], "default": "objects"}},
+        lambda a: op(op="split", id=a["object"], to=a.get("to", "objects")),
+    ),
     "delete_object": ("Remove an object from the plate.", {"object": OBJ}, lambda a: op(op="del", id=a["object"])),
     "arrange": (
         "Auto-arrange one plate's objects around the bed centre (default plate 1), or all=true to repack every "
@@ -599,6 +605,7 @@ REQUIRED = {
     "set_filament": ["object", "filament"],
     "transform_object": ["object"],
     "duplicate_object": ["object"],
+    "split_object": ["object"],
     "delete_object": ["object"],
     "set_wipe_tower": ["x", "y"],
     "find_settings": ["query"],

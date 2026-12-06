@@ -660,3 +660,40 @@ def test_tower_brim_off_bed_is_caught_after_slice(new_session, tmp_path):
     s.op({"op": "set_wipe", "x": 100, "y": 100, "plate": 1})
     g = gcode(100, 100)  # inside the bed: nothing to do
     assert s.after_slice({"ok": True}, g, store=False, plate=1) is False
+
+
+def test_split_into_objects_and_parts(new_session):
+    """one STL holding two separate boxes (one stacked on a gap above the other) -> 2 objects on the bed / 2 parts;
+    paint follows its triangles, a modifier stays with the largest piece, undo restores the single object"""
+    s = new_session()
+    big = threemf.primitive("box", [20, 20, 20])["parts"][0]
+    small = threemf.primitive("box", [10, 10, 10])["parts"][0]
+    vs = big["verts"] + [(x + 30, y, z + 5) for x, y, z in small["verts"]]
+    tris = big["tris"] + [tuple(i + len(big["verts"]) for i in t) for t in small["tris"]]
+    facets = b"".join(
+        b"facet normal 0 0 0\nouter loop\n" + b"".join(b"vertex %f %f %f\n" % vs[i] for i in t) + b"endloop\nendfacet\n"
+        for t in tris
+    )
+    s.add(b"solid t\n" + facets + b"endsolid t\n", "pair.stl")
+    o = s.st["objects"][0]
+    with pytest.raises(ValueError):  # single box: nothing to split
+        s2 = new_session()
+        s2.op({"op": "add_primitive", "shape": "box", "size": [5, 5, 5]})
+        s2.op({"op": "split", "id": s2.st["objects"][0]["id"]})
+    s.op({"op": "paint_region", "id": o["id"], "filament": 3, "facing": "up", "max_angle": 10})
+    s.op({"op": "add_part", "id": o["id"], "kind": "modifier", "shape": "box", "size": [5, 5, 5]})
+    s.op({"op": "split", "id": o["id"], "to": "parts"})
+    o = s.st["objects"][0]
+    g = s.geos[o["gid"]]["parts"]
+    assert [len(p["tris"]) for p in g] == [12, 12, 12] and g[2]["type"] == "modifier_part"
+    assert all(p["paint"] for p in g[:2]) and len(o["ext"]) == len(o["pcfg"]) == 3
+    s.undo()
+    r = s.op({"op": "split", "id": s.st["objects"][0]["id"]})
+    assert "2 objects" in r["msg"]
+    a, b = s.st["objects"]
+    assert len(s.geos[a["gid"]]["parts"]) == 2 and len(s.geos[b["gid"]]["parts"]) == 1  # modifier on the big one
+    assert abs(s.bbox(b)[4]) < 1e-6 and abs(s.bbox(b)[1] - s.bbox(b)[0] - 10) < 1e-3  # small box dropped to the bed
+    assert s.geos[b["gid"]]["parts"][0]["paint"]
+    s.build()  # both pieces export
+    s.undo()
+    assert len(s.st["objects"]) == 1

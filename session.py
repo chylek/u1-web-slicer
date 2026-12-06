@@ -1315,6 +1315,7 @@ class Session:
         "add_primitive": "add primitive",
         "add_part": "add volume",
         "merge_object": "merge objects",
+        "split": "split",
         "del_part": "remove volume",
         "set_part": "part settings",
         "move_part": "move volume",
@@ -1889,6 +1890,39 @@ class Session:
                 o["pcfg"] = pc
                 self.st["objects"].remove(so)
                 msg = f"{so['name']} merged into {o['name']} ({len(new)} parts)"
+            elif k == "split":  # {id, to: objects|parts}: each solid part's disconnected shells -> own objects/parts
+                import uuid
+
+                o = self.obj(r["id"])
+                pc = self.pcfg(o)
+                solid, other = [], []  # (part, filament, part cfg)
+                for i, p in enumerate(self.geos[o["gid"]]["parts"]):
+                    e = o["ext"][i] if i < len(o["ext"]) else 1
+                    if p.get("type", "normal_part") == "normal_part":
+                        solid += [(q, e, pc[i]) for q in threemf.shells(p)]
+                    else:
+                        other.append((p, e, pc[i]))
+                if len(solid) < 2:
+                    raise ValueError(f"{o['name']} is one connected piece, nothing to split")
+                if r.get("to", "objects") == "parts":
+                    g = self.own_geo(o, new_shape=True)
+                    g["parts"] = [p for p, _, _ in solid + other]
+                    o["ext"] = [e for _, e, _ in solid + other]
+                    o["pcfg"] = [dict(c) for _, _, c in solid + other]
+                    msg = f"{o['name']} split into {len(solid)} parts"
+                else:  # modifiers/negative volumes stay with the largest piece
+                    i0 = self.st["objects"].index(o)
+                    self.st["objects"].remove(o)
+                    for n, (p, e, c) in enumerate(solid):
+                        rest = other if n == 0 else []
+                        gid = "s" + uuid.uuid4().hex[:10]
+                        self._put_geo(gid, {"name": p["name"], "parts": [p] + [q for q, _, _ in rest]})
+                        no = self._new_obj(gid, p["name"], o["m"], [e] + [x for _, x, _ in rest], o["cfg"])
+                        no["pcfg"] = [dict(c)] + [dict(x) for _, _, x in rest]
+                        no["plate"] = o.get("plate", 1)
+                        self.st["objects"].insert(i0 + n, self.st["objects"].pop())
+                        self.drop(no)
+                    msg = f"{o['name']} split into {len(solid)} objects"
             elif k == "arrange":  # {plate?} one plate (spills to new plates) | {all: true} repack everything
                 self.arrange(commit=False, plate=int(r.get("plate") or 1), all_plates=bool(r.get("all")))
                 msg = f"arranged on {self.nplates()} plate(s)"
