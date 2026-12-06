@@ -697,3 +697,31 @@ def test_split_into_objects_and_parts(new_session):
     s.build()  # both pieces export
     s.undo()
     assert len(s.st["objects"]) == 1
+
+
+def test_regroup_parts_between_objects(new_session):
+    """split into parts, pull one part out as its own object, move it into another object, merge objects back"""
+    s = new_session()
+    s.op({"op": "add_primitive", "shape": "box", "size": [20, 20, 20], "x": 60, "y": 60})
+    s.op({"op": "add_primitive", "shape": "box", "size": [10, 10, 10], "x": 150, "y": 60})
+    a, b = (o["id"] for o in s.st["objects"])
+    s.op({"op": "add_primitive", "shape": "sphere", "size": [8, 8, 8], "x": 90, "y": 60})
+    c = s.st["objects"][2]["id"]
+    s.op({"op": "merge_object", "id": a, "src": c})
+    s.op({"op": "set_part", "id": a, "part": 1, "cfg": {"wall_loops": "5"}})
+    s.op({"op": "set_ext", "id": a, "part": 1, "ext": 3})
+    w = s.bbox(s.obj(a))
+    with pytest.raises(ValueError):  # a modifier or the last solid part can't leave
+        s.op({"op": "extract_part", "id": b, "part": 0})
+    r = s.op({"op": "extract_part", "id": a, "part": 1})
+    assert "own object" in r["msg"] and len(s.st["objects"]) == 3
+    n = s.st["objects"][-1]
+    assert n["ext"] == [3] and n["pcfg"] == [{"wall_loops": "5"}] and abs(s.bbox(n)[0] - 86) < 1e-3
+    assert len(s.geos[s.obj(a)["gid"]]["parts"]) == 1 and s.bbox(s.obj(a))[1] < w[1]
+    s.undo()
+    r = s.op({"op": "extract_part", "id": a, "part": 1, "into": b})
+    ob = s.obj(b)
+    assert "moved to" in r["msg"] and len(s.geos[ob["gid"]]["parts"]) == 2 and ob["pcfg"][1] == {"wall_loops": "5"}
+    assert abs(s.bbox(ob)[0] - 86) < 1e-3  # stays where it was in the world
+    s.op({"op": "merge_object", "id": a, "src": b})
+    assert len(s.st["objects"]) == 1 and len(s.geos[s.obj(a)["gid"]]["parts"]) == 3

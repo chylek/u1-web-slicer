@@ -386,6 +386,18 @@ TOOLS = {
         {"object": OBJ, "part": {"type": ["integer", "string"]}},
         lambda a: op(op="del_part", id=a["object"], part=part_index(a["object"], a["part"])),
     ),
+    "merge_objects": (
+        "Group objects: the source object's solid parts (filament, settings, paint, world position kept) become parts "
+        "of the target object; the source object disappears.",
+        {"object": OBJ, "source": OBJ},
+        lambda a: op(op="merge_object", id=a["object"], src=a["source"]),
+    ),
+    "detach_part": (
+        "Take a solid part out of its object: it becomes its own object (same place, dropped to the bed), or with "
+        "'into' a part of another object (stays where it is in the world).",
+        {"object": OBJ, "part": {"type": ["integer", "string"]}, "into": OBJ},
+        lambda a: op(op="extract_part", id=a["object"], part=part_index(a["object"], a["part"]), into=a.get("into")),
+    ),
     "paint_region": (
         "Paint triangles of an object by rule (no clicking): every given selector must match. World mm (see "
         "get_scene centre/size). "
@@ -606,6 +618,8 @@ REQUIRED = {
     "transform_object": ["object"],
     "duplicate_object": ["object"],
     "split_object": ["object"],
+    "merge_objects": ["object", "source"],
+    "detach_part": ["object", "part"],
     "delete_object": ["object"],
     "set_wipe_tower": ["x", "y"],
     "find_settings": ["query"],

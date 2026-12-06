@@ -1044,6 +1044,31 @@ class Session:
         return sel
 
     # ---------- layout
+    def _merge_into(self, o, so):
+        """so's solid parts (paint, filament and part settings kept, world position kept) become parts of o; so is
+        removed. -> number of parts moved"""
+        new = []
+        spc = self.pcfg(so)
+        for i, p in enumerate(self.geos[so["gid"]]["parts"]):
+            if p.get("type", "normal_part") != "normal_part":
+                continue
+            W = [
+                tuple(
+                    v[0] * so["m"][j] + v[1] * so["m"][3 + j] + v[2] * so["m"][6 + j] + so["m"][9 + j] for j in range(3)
+                )
+                for v in p["verts"]
+            ]
+            new.append((dict(p, verts=self.to_local(o, W)), so["ext"][i] if i < len(so["ext"]) else 1, spc[i]))
+        pc = self.pcfg(o)
+        g = self.own_geo(o, new_shape=True)
+        for p, e, c in new:
+            g["parts"].append(p)
+            o["ext"].append(int(e))
+            pc.append(dict(c))
+        o["pcfg"] = pc
+        self.st["objects"].remove(so)
+        return len(new)
+
     def nplates(self):
         return max([self.st.get("plates", 1)] + [o.get("plate", 1) for o in self.st["objects"]])
 
@@ -1316,6 +1341,7 @@ class Session:
         "add_part": "add volume",
         "merge_object": "merge objects",
         "split": "split",
+        "extract_part": "move part",
         "del_part": "remove volume",
         "set_part": "part settings",
         "move_part": "move volume",
@@ -1342,7 +1368,7 @@ class Session:
         """objects checked out (MCP) can only be changed with the checkout token"""
         if r["op"] == "arrange":
             return
-        ids = [r["id"]] if r.get("id") else []
+        ids = [r[k] for k in ("id", "src", "into") if r.get(k)]
         for ref in ids:
             o = self.obj(ref)
             lk = o.get("lock")
@@ -1868,28 +1894,41 @@ class Session:
                 o, so = self.obj(r["id"]), self.obj(r["src"])
                 if o is so:
                     raise ValueError("cannot merge an object into itself")
-                sg = self.geos[so["gid"]]
-                new = []
-                for i, p in enumerate(sg["parts"]):
-                    if p.get("type", "normal_part") != "normal_part":
-                        continue
-                    W = [
-                        tuple(
-                            v[0] * so["m"][j] + v[1] * so["m"][3 + j] + v[2] * so["m"][6 + j] + so["m"][9 + j]
-                            for j in range(3)
-                        )
-                        for v in p["verts"]
-                    ]
-                    new.append((dict(p, verts=self.to_local(o, W)), so["ext"][i] if i < len(so["ext"]) else 1))
+                n = self._merge_into(o, so)
+                msg = f"{so['name']} merged into {o['name']} ({n} parts)"
+            elif k == "extract_part":  # {id, part, into?}: a solid part leaves its object -> own object (same
+                # place, dropped to the bed) or, with `into`, a part of that object
+                import uuid
+
+                o = self.obj(r["id"])
+                i = self.part_index(o, r["part"])
+                parts = self.geos[o["gid"]]["parts"]
+                p = parts[i]
+                if p.get("type", "normal_part") != "normal_part":
+                    raise ValueError("only solid parts can leave their object (modifiers: use Move volume)")
+                if sum(q.get("type", "normal_part") == "normal_part" for q in parts) < 2:
+                    raise ValueError(f"{p['name']} is the only solid part — merge the whole object instead")
                 pc = self.pcfg(o)
+                e, c = o["ext"][i] if i < len(o["ext"]) else 1, pc.pop(i)
                 g = self.own_geo(o, new_shape=True)
-                for p, e in new:
-                    g["parts"].append(p)
-                    o["ext"].append(int(e))
-                    pc.append({})
+                g["parts"].pop(i)
+                if i < len(o["ext"]):
+                    o["ext"].pop(i)
                 o["pcfg"] = pc
-                self.st["objects"].remove(so)
-                msg = f"{so['name']} merged into {o['name']} ({len(new)} parts)"
+                gid = "s" + uuid.uuid4().hex[:10]
+                self._put_geo(gid, {"name": p["name"], "parts": [dict(p)]})
+                no = self._new_obj(gid, p["name"], o["m"], [e], o["cfg"])
+                no["pcfg"] = [dict(c)]
+                no["plate"] = o.get("plate", 1)
+                if r.get("into"):
+                    t = self.obj(r["into"])
+                    if t is o:
+                        raise ValueError("the part is already in that object")
+                    self._merge_into(t, no)
+                    msg = f"{p['name']} moved to {t['name']}"
+                else:
+                    self.drop(no)
+                    msg = f"{p['name']} is now its own object"
             elif k == "split":  # {id, to: objects|parts}: each solid part's disconnected shells -> own objects/parts
                 import uuid
 

@@ -2398,6 +2398,19 @@ function partModal(o, i) {
     };
     box.append(ps);
   }
+  if (p.type === 'normal_part' && o.parts.filter((q) => q.type === 'normal_part').length > 1) {
+    const mv = el('div');
+    for (const t of [null, ...objs.filter((x) => x.id !== o.id && x.plate === o.plate)]) {
+      const b = el('button', 'btn2', t ? t.name : 'Own object');
+      b.onclick = async () => {
+        closeModal();
+        const r = await op({op: 'extract_part', id: o.id, part: i, ...(t && {into: t.id})});
+        if (r?.msg) toast(r.msg);
+      };
+      mv.append(b, ' ');
+    }
+    box.append(el('div', 'sub', 'Move this part to…'), mv);
+  }
   const f = settingsForm(p.cfg || {}, Object.assign({}, S.settings, S.overrides, o.cfg), true);
   box.append(f.el);
   const foot = el('div', 'mfoot'),
@@ -3173,7 +3186,20 @@ $('rail').onclick = async (e) => {
       };
       box.append(b, ' ');
     }
-    return modal('Split ' + o.name, box);
+    const others = objs.filter((x) => x.id !== o.id && x.plate === o.plate);
+    if (others.length) {
+      box.append(el('p', null, 'Or group: put this object into…'));
+      for (const t of others) {
+        const b = el('button', 'btn2', t.name);
+        b.onclick = async () => {
+          closeModal();
+          const r = await op({op: 'merge_object', id: t.id, src: o.id});
+          if (r?.msg) toast(r.msg);
+        };
+        box.append(b, ' ');
+      }
+    }
+    return modal('Split / group ' + o.name, box);
   }
   const r = await op(a === 'del' ? {op: 'del', id: o.id} : {op: 'dup', id: o.id, arrange: false});
   if (r?.msg) toast(r.msg);
