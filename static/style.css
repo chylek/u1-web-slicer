@@ -877,8 +877,73 @@ input[type='range'] {
   font-size: 12px;
   flex: none;
 }
-#pvSlider {
+/* two native ranges stacked into one track: only the thumbs take pointer input */
+.dual {
+  position: relative;
   height: 28px;
+  --t: 11px; /* half thumb */
+}
+.dual::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 12px;
+  height: 4px;
+  border-radius: 2px;
+  --pa: calc(var(--t) + (100% - 2 * var(--t)) * var(--a, 0));
+  --pb: calc(var(--t) + (100% - 2 * var(--t)) * var(--b, 1));
+  background: linear-gradient(
+    to right,
+    var(--line) var(--pa),
+    var(--acc) var(--pa),
+    var(--acc) var(--pb),
+    var(--line) var(--pb)
+  );
+}
+.dual input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  height: 28px;
+  appearance: none;
+  -webkit-appearance: none;
+  background: none;
+  pointer-events: none;
+}
+.dual input::-webkit-slider-runnable-track {
+  background: none;
+}
+.dual input::-moz-range-track {
+  background: none;
+}
+.dual input::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  pointer-events: auto;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--acc);
+  border: 2px solid #fff;
+  cursor: grab;
+}
+.dual input::-moz-range-thumb {
+  pointer-events: auto;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--acc);
+  border: 2px solid #fff;
+  cursor: grab;
+}
+#prevbar .pv1 {
+  flex-wrap: wrap; /* label on its own line: the two toggles fill the row on a phone */
+}
+#pvLayer {
+  width: 100%;
+}
+.dual.one #pvLo {
+  display: none;
 }
 .orow .ibtn {
   width: 36px;

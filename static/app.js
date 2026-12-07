@@ -2925,9 +2925,10 @@ const BEAD = (() => {
     n,
     i,
     vs: `attribute vec3 a; attribute vec3 b; attribute vec3 col; attribute vec2 nrm; attribute float hh;
-uniform float w; uniform int topStart;
+uniform float w; uniform int topStart; uniform int botStart;
 varying vec3 vC; varying vec3 vSide; varying vec3 vUp; varying vec2 vQ;
 void main() {
+  if (gl_InstanceID < botStart) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; } // below the range: clipped
   vec2 d = b.xy - a.xy; float L = length(d);
   vec2 dir = L > 1e-6 ? d / L : vec2(1.0, 0.0);
   vec3 side = vec3(-dir.y, dir.x, 0.0);
@@ -3008,6 +3009,7 @@ async function pvLoad(job) {
       uniforms: {
         w: {value: 0.42}, // ponytail: fixed bead width; per-segment widths if it ever matters
         topStart: {value: 0},
+        botStart: {value: 0},
       },
       vertexShader: BEAD.vs,
       fragmentShader: BEAD.fs,
@@ -3048,7 +3050,8 @@ async function openPreview(r) {
   for (const o of objs) o.group.visible = false;
   wipeMeshes.forEach((w) => (w.visible = false));
   const nl = Math.max(...parts.map((p) => p.ends.length));
-  $('pvSlider').max = nl - 1;
+  $('pvLo').max = $('pvSlider').max = nl - 1;
+  $('pvLo').value = 0;
   $('pvSlider').value = nl - 1;
   $('prevbar').hidden = false;
   $('sheet').dataset.state = 'peek';
@@ -3095,19 +3098,35 @@ function pvColour(mode) {
         leg.append(s);
       });
 }
-function pvLayer() {
-  const L0 = +$('pvSlider').value;
+// range mode: layers lo..hi (below hi dimmed); single mode: only hi
+function pvLayer(e) {
+  const lo = $('pvLo'),
+    hi = $('pvSlider'),
+    one = $('pvDual').classList.contains('one');
+  if (+lo.value > +hi.value) e?.target === lo ? (lo.value = hi.value) : (hi.value = lo.value); // thumbs don't cross
+  const H0 = +hi.value,
+    B0 = one ? H0 : +lo.value,
+    m = +hi.max || 1,
+    st = (L, P) => (L ? P.ends[L - 1] : 0);
   for (const P of PV.parts) {
-    const L = Math.min(L0, P.ends.length - 1), // plates can differ in height
-      start = L ? P.ends[L - 1] : 0,
-      end = P.ends[L];
-    P.geo.instanceCount = end;
-    P.mat.uniforms.topStart.value = start;
+    const H = Math.min(H0, P.ends.length - 1), // plates can differ in height
+      B = Math.min(B0, H);
+    P.geo.instanceCount = P.ends[H];
+    P.mat.uniforms.topStart.value = st(H, P);
+    P.mat.uniforms.botStart.value = st(B, P);
   }
   PV.dirty = true;
+  $('pvDual').style.setProperty('--a', B0 / m);
+  $('pvDual').style.setProperty('--b', H0 / m);
+  lo.style.zIndex = B0 > m / 2 ? 2 : ''; // both thumbs at the top: the bottom one must stay grabbable
   const P = PV.parts.find((p) => p.plate === curPlate) || PV.parts[0],
-    L = Math.min(L0, P.ends.length - 1);
-  $('pvLayer').textContent = `Layer ${L + 1} / ${P.ends.length} · Z ${P.meta.layers[L].toFixed(2)} mm`;
+    H = Math.min(H0, P.ends.length - 1),
+    B = Math.min(B0, H),
+    z = P.meta.layers;
+  $('pvLayer').textContent =
+    B === H
+      ? `Layer ${H + 1} / ${P.ends.length} · Z ${z[H].toFixed(2)} mm`
+      : `Layers ${B + 1}–${H + 1} / ${P.ends.length} · Z ${z[B].toFixed(2)}–${z[H].toFixed(2)}`;
 }
 function setMode(m) {
   document.body.classList.toggle('prev', m === 'prev');
@@ -3135,7 +3154,14 @@ function placePrevbar() {
 }
 new ResizeObserver(placePrevbar).observe($('sheet'));
 $('sheet').addEventListener('transitionend', placePrevbar);
-$('pvSlider').oninput = pvLayer;
+$('pvSlider').oninput = $('pvLo').oninput = pvLayer;
+$('pvRangeMode').onclick = (e) => {
+  const r = e.target.dataset.r;
+  if (!r) return;
+  $('pvDual').classList.toggle('one', r === 'one');
+  for (const b of $('pvRangeMode').children) b.classList.toggle('on', b.dataset.r === r);
+  pvLayer();
+};
 $('pvMode').onclick = (e) => e.target.dataset.m && pvColour(e.target.dataset.m);
 $('pvClose').onclick = closePreview;
 

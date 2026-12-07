@@ -124,9 +124,16 @@
         <div class="seg mini" id="pvMode">
           <button data-m="tool" class="on">Filament</button><button data-m="type">Type</button>
         </div>
+        <div class="seg mini" id="pvRangeMode">
+          <button data-r="range" class="on" title="Show a range of layers">Range</button
+          ><button data-r="one" title="Show only one layer">Single</button>
+        </div>
         <button class="ibtn" id="pvClose" title="Close preview"><span class="ic" data-i="x"></span></button>
       </div>
-      <input id="pvSlider" type="range" min="0" value="0" />
+      <div class="dual" id="pvDual">
+        <input id="pvLo" type="range" min="0" value="0" aria-label="Bottom layer" />
+        <input id="pvSlider" type="range" min="0" value="0" aria-label="Top layer" />
+      </div>
       <div class="legend" id="pvLegend"></div>
     </div>
     <div id="paintbar" class="glass" hidden>
