@@ -2156,6 +2156,21 @@ function objectModal(o) {
       '%'
     );
   P.ins[2].title = 'Z = height of the bottom above the bed';
+  // size along the object's own axes (like Scale) = unscaled extent of the printed volumes × scale; modifiers & co. don't count
+  const base = o.group.scale.toArray().map((v) => v * 100),
+    lb = new T.Box3(),
+    solid = o.parts.filter((p) => p.type === 'normal_part');
+  (solid.length ? solid : o.parts).forEach(({mesh}) => {
+    mesh.geometry.computeBoundingBox();
+    lb.union(mesh.geometry.boundingBox.clone().applyMatrix4(mesh.matrix));
+  });
+  const L = lb.getSize(new T.Vector3()).toArray(),
+    D = xyz(
+      'Size',
+      L.map((l, i) => (l * base[i]) / 100),
+      'mm'
+    );
+  D.ins.forEach((n, i) => (n.disabled = !(L[i] > 1e-6))); // flat along this axis: no size to set
   const KU = el('input');
   KU.type = 'checkbox';
   KU.checked = new Set(K.ins.map((n) => n.value)).size === 1; // uniform scaling: one field drives all three
@@ -2165,18 +2180,20 @@ function objectModal(o) {
     tf.append(r);
     KU.style.width = '22px';
   }
-  K.ins.forEach(
-    (n, i) =>
-      (n.oninput = () => {
-        if (KU.checked) {
-          const f = +n.value / +K.ins[i].defaultValue;
-          K.ins.forEach((m, j) => {
-            if (j !== i) m.value = r1(+m.defaultValue * f);
-          });
-        }
-      })
-  );
-  K.ins.forEach((n) => (n.defaultValue = n.value));
+  // Scale and Size are linked both ways; with Uniform scale one field drives all three axes
+  const cur = base.slice(); // current % per axis: uniform keeps the ratios of earlier per-axis edits
+  const link = (src, i, pct) => {
+    if (!(pct > 0)) return;
+    const f = pct / cur[i];
+    for (let j = 0; j < 3; j++) {
+      if (j !== i && !KU.checked) continue;
+      const pj = (cur[j] = j === i ? pct : cur[j] * f);
+      if (src !== K.ins[j]) K.ins[j].value = String(+pj.toFixed(4));
+      if (src !== D.ins[j]) D.ins[j].value = r1((L[j] * pj) / 100);
+    }
+  };
+  K.ins.forEach((n, i) => (n.oninput = () => link(n, i, +n.value)));
+  D.ins.forEach((n, i) => (n.oninput = () => link(n, i, (+n.value / L[i]) * 100)));
   const PL = el('select');
   for (let p = 1; p <= (S.plates || 1); p++) PL.add(new Option(`Plate ${p}`, p));
   PL.add(new Option('New plate', S.plates + 1));
