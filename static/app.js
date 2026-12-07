@@ -1898,7 +1898,7 @@ function settingsForm(values, base, objOnly) {
             on = !on;
             set = true;
             t.classList.toggle('on', on);
-            count();
+            t.dispatchEvent(new Event('change', {bubbles: true})); // a button fires no change: the project form saves on it
           };
           row.append(t);
           read = () => (base && !set ? null : on ? '1' : '0');
