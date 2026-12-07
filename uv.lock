@@ -180,7 +180,7 @@ wheels = [
 
 [[package]]
 name = "u1-web-slicer"
-version = "0.4.1"
+version = "0.5.0"
 source = { virtual = "." }
 dependencies = [
     { name = "pillow" },
