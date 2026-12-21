@@ -430,6 +430,14 @@ def build(cfg, geos, objects, wipe=None, mix=None, settings=None, plates=None):
     plates = number of plates for a multi-plate project file (objects in plate-local coords are offset into Orca's plate
     grid and listed in <plate> blocks); None = one plate (what we slice)."""
     cfg = fit_flush(cfg)
+    # the U1 shows filament_multi_colors on its print screen: Orca keeps it equal to filament_colour for single-colour
+    # slots, we only ever edit filament_colour -> the printer showed the base/imported project's old colours
+    modes = cfg.get("filament_colour_mode") or []
+    old = cfg.get("filament_multi_colors") or []
+    cfg["filament_multi_colors"] = [
+        old[i] if i < len(old) and i < len(modes) and str(modes[i]) != "0" else c
+        for i, c in enumerate(cfg["filament_colour"])
+    ]
     for k, v in (settings or {}).items():
         if k in SETTINGS and k in cfg:
             cfg[k] = [str(v)] * len(cfg[k]) if isinstance(cfg[k], list) else str(v)

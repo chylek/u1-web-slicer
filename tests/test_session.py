@@ -244,22 +244,22 @@ def test_foreign_printer_rebased_on_profile(new_session):
 def test_profiles(new_session):
     s = new_session()
     s.op({"op": "add_primitive", "shape": "box", "size": [10, 10, 10]})
-    s.op({"op": "apply_profile", "kind": "global", "name": "0.20mm Standard"})
-    assert s.st["overrides"].get("layer_height") == "0.2" and s.st["profile"] == "0.20mm Standard"
+    s.op({"op": "apply_profile", "kind": "global", "name": "0.12mm Standard"})
+    assert s.st["overrides"].get("layer_height") == "0.12" and s.st["profile"] == "0.12mm Standard"
     s.op({"op": "set_global", "settings": {"wall_loops": "5", "wall_filament": "3"}})
-    assert s.profile_status() == ("0.20mm Standard", True)
+    assert s.profile_status() == ("0.12mm Standard", True)
     assert s.my_changes() == {"wall_loops": "5", "wall_filament": "3"}
     s.op({"op": "apply_profile", "kind": "global", "name": "0.08mm Standard", "keep": ["wall_loops"]})
     ov = s.st["overrides"]
     assert ov["wall_loops"] == "5" and "wall_filament" not in ov and ov["layer_height"] == "0.08"
     assert s.my_changes() == {"wall_loops": "5"}  # still marked as the user's, not the profile's
-    s.op({"op": "apply_profile", "kind": "global", "name": "0.20mm Standard"})
+    s.op({"op": "apply_profile", "kind": "global", "name": "0.12mm Standard"})
     s.op({"op": "set_global", "settings": {"wall_loops": "5", "wall_filament": "3"}})
     s.profile_save("global", "Strong")
     s.op({"op": "apply_profile", "kind": "global", "name": "0.08mm Standard"})
     s.op({"op": "apply_profile", "kind": "global", "name": "Strong"})
     ov = s.st["overrides"]
-    assert ov["wall_loops"] == "5" and ov["layer_height"] == "0.2" and "wall_filament" not in ov
+    assert ov["wall_loops"] == "5" and ov["layer_height"] == "0.12" and "wall_filament" not in ov
     s.op(
         {"op": "set_object_settings", "id": "o1", "settings": {"enable_support": "1", "support_threshold_angle": "40"}}
     )
@@ -439,7 +439,7 @@ def test_arrange_drops_empty_plates(new_session):
 def test_profile_default_and_modified(new_session):
     s = new_session()
     name, mod = s.profile_status()
-    assert name == "0.10mm Color Mixing" and not mod  # the project's own preset is preselected
+    assert name == "0.20mm Standard" and not mod  # the project's own preset is preselected
     s.op({"op": "apply_profile", "kind": "global", "name": "0.20mm Standard"})
     assert s.profile_status() == ("0.20mm Standard", False)
     s.op({"op": "set_global", "settings": {"layer_height": "0.33"}})
@@ -725,3 +725,22 @@ def test_regroup_parts_between_objects(new_session):
     assert abs(s.bbox(ob)[0] - 86) < 1e-3  # stays where it was in the world
     s.op({"op": "merge_object", "id": a, "src": b})
     assert len(s.st["objects"]) == 1 and len(s.geos[s.obj(a)["gid"]]["parts"]) == 3
+
+
+def test_profile_survives_save_and_reopen(new_session):
+    s = new_session()
+    s.op({"op": "apply_profile", "kind": "global", "name": "0.16mm Standard"})
+    s2 = new_session()
+    s2.open(s.build(), "P.3mf")
+    assert s2.profile_status() == ("0.16mm Standard", False)
+
+
+def test_multi_colours_follow_filament_colours(new_session):
+    import threemf
+
+    s = new_session()
+    s.op({"op": "set_filament_colour", "filament": 2, "colour": "#123456"})
+    for data in (s.build(), s.build(plate=1)):  # saved project and what gets sliced
+        ui, _ = threemf.parse(data)
+        assert ui["cfg"]["filament_multi_colors"] == ui["cfg"]["filament_colour"]
+        assert ui["cfg"]["filament_colour"][1] == "#123456"

@@ -1821,6 +1821,7 @@ const schemaReady = fetch('schema.json')
   .then((s) => (SCHEMA = s));
 const strip = (v) => (v == null ? '' : String(v).replace(/%$/, ''));
 
+let showChg = false; // kept across re-renders: resetting a value re-renders the form
 // values: current; base: inherited values (per-object form, empty = inherit) or null (global form)
 function settingsForm(values, base, objOnly) {
   const box = el('div', 'form'),
@@ -1837,9 +1838,15 @@ function settingsForm(values, base, objOnly) {
     advT.classList.toggle('on', showAdv);
     filter();
   };
+  const chgT = el('button', 'sw2' + (showChg ? ' on' : ''));
+  chgT.type = 'button';
+  chgT.onclick = () => {
+    showChg = !showChg;
+    chgT.classList.toggle('on', showChg);
+    filter();
+  };
   const tools = el('div', 'ftools');
-  const al = el('span', 'mut', 'Show advanced');
-  tools.append(search, al, advT);
+  tools.append(search, el('span', 'mut', 'Show advanced'), advT, el('span', 'mut', 'Show changed'), chgT);
   box.append(tools);
   for (const pg of SCHEMA.pages) {
     const det = el('details', 'pg'),
@@ -1865,6 +1872,8 @@ function settingsForm(values, base, objOnly) {
         row.dataset.adv = o.adv ? 1 : '';
         // global form: dot on every value that differs from what the applied profile gave (supports button, edits)
         if (!base && !objOnly && (S.overrides?.[k] ?? null) !== (S.profile_ov?.[k] ?? null)) row.classList.add('chg');
+        // "changed": global = differs from the profile, object/part = has its own value
+        row.dataset.chg = (base ? cur != null : row.classList.contains('chg')) ? 1 : '';
         const meta = el('span', 'meta');
         meta.append(el('span', 'badge ' + (o.adv ? 'adv' : 'basic'), o.adv ? 'Advanced' : 'Basic'), el('code', '', k));
         const info = el('button', 'info', 'i');
@@ -1951,14 +1960,16 @@ function settingsForm(values, base, objOnly) {
   box.addEventListener('input', count);
   count();
   search.oninput = filter;
+  if (showChg) filter();
   function filter() {
     const q = search.value.trim().toLowerCase();
-    for (const r of rows) r.hidden = (q && !r.dataset.q.includes(q)) || (!showAdv && r.dataset.adv);
+    for (const r of rows)
+      r.hidden = (q && !r.dataset.q.includes(q)) || (!showAdv && r.dataset.adv) || (showChg && !r.dataset.chg);
     box.querySelectorAll('.grp').forEach((g) => (g.hidden = ![...g.querySelectorAll('.frm')].some((r) => !r.hidden)));
     box.querySelectorAll('details.pg').forEach((d) => {
       const vis = [...d.querySelectorAll('.frm')].some((r) => !r.hidden);
       d.hidden = !vis;
-      d.open = !!q && vis;
+      d.open = (!!q || showChg) && vis;
     });
   }
   return {

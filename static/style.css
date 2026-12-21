@@ -1179,11 +1179,12 @@ details.pg .frm {
 }
 .ftools {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
 .ftools .search {
-  flex: 1;
+  flex: 1 1 100%;
 }
 .ftools .mut {
   font-size: 12px;

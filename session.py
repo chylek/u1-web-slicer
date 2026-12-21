@@ -2357,8 +2357,11 @@ class Session:
             dict(b, plate=o.get("plate", 1)) for b, o in zip(objs, [o for o in self.st["objects"] if not o.get("role")])
         ]
         w = self.st["wipe"]
+        cfg = self.cfg
+        if self.st.get("profile"):  # reopening shows the applied profile, not the base/imported one
+            cfg = dict(cfg, print_settings_id=f"{self.st['profile']} @Snapmaker U1 (0.4 nozzle)")
         return threemf.build(
-            self.cfg,
+            cfg,
             geos,
             objs,
             {"pos": [self.wipe_xy(p) for p in range(1, self.nplates() + 1)]} if w["enabled"] else None,
