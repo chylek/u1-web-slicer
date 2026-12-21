@@ -1,3 +1,8 @@
+---
+title: Architecture
+description: Modules, state and persistence, operations and the HTTP API of U1 Web Slicer.
+---
+
 # Architecture
 
 ## Modules

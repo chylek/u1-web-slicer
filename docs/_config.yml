@@ -1,0 +1,16 @@
+title: U1 Web Slicer
+description: >-
+  Phone-first web slicer for the Snapmaker U1 (4 toolheads, Full Spectrum colour mixing), built on the
+  Snapmaker Orca engine, with an MCP server for AI agents.
+url: https://chylek.github.io
+baseurl: /u1-web-slicer
+theme: minima
+plugins:
+  - jekyll-seo-tag
+  - jekyll-sitemap
+header_pages:
+  - install.md
+  - guide.md
+  - mcp.md
+  - architecture.md
+github_username: chylek

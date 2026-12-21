@@ -1,0 +1,65 @@
+---
+title: User guide
+description: How to open projects, edit the plate, paint and mix colours, change print settings, slice and print on the Snapmaker U1 with U1 Web Slicer.
+---
+
+# User guide
+
+The screen is the 3D plate with floating panels: the **top bar** (project menu, Prepare / Layers, camera, undo,
+redo, save), the **tool bar** on the left and a **bottom sheet** with three tabs: **Objects**, **Filaments** and
+**Print**. On a wide screen the sheet becomes a side panel. Drag or tap its handle to resize it.
+
+## Projects
+
+- **Project menu** (folder icon, top left): open a 3MF from the models folder, upload files from the phone, start a
+  new project. Opening replaces the session; adding (the **+** tool) puts models on the current plate and
+  arranges them.
+- Projects from Orca or Bambu Studio keep plates, paint, modifiers, per-object settings and mixes.
+- **Save** writes `<models>/u1web/<name>.3mf`, which opens in Snapmaker Orca too. The applied print profile is
+  stored in the file and preselected when you open it again.
+- A new project starts on the **0.20mm Standard** profile.
+
+## Editing the plate
+
+- Tap an object to select it; the gizmo moves, rotates or scales it. The tool bar has lay on face, drop to bed,
+  duplicate, split, arrange, paint, the object settings dialog and delete.
+- **Plates**: arrange can spill objects onto new plates; each plate is sliced and printed separately.
+- **Object settings** (sliders icon): name, position, rotation, scale or size in mm, and per-object print
+  settings. Empty fields inherit the project value.
+- **Parts**: modifiers (own settings for a region), negative volumes, support blockers and enforcers. Each part can
+  be moved, rotated and scaled on its own.
+
+## Colour
+
+- **Filaments tab**: up to four physical filaments (colour, material preset, temperatures) plus **mixes**.
+- Tap an object's colour chip to give it (or one part) a filament or a mix.
+- **Paint** tool: brush or fill on the model surface, saved as Orca paint data.
+- **Full Spectrum mixes**: blend 2-4 filaments in fixed ratios, or a **Z gradient** that fades between two
+  filaments with height. The preview uses the same pigment model as Snapmaker Orca.
+- **Printer card**: shows the filaments loaded in the U1 (RFID). "Use the printer's colours" copies them into the
+  project; "Map colours to the printer…" recolours a model made for other filaments onto what is loaded, using the
+  closest colour or mix (CIEDE2000). The colours you set are written into the G-code, so the printer's print
+  screen shows them.
+
+## Print settings and profiles
+
+- **Print tab → Profiles**: the Snapmaker U1 process presets (0.08-0.28 mm) and your saved profiles. Switching
+  profile can keep your own changes. "(modified)" means settings differ from the profile.
+- **Print settings**: all ~300 Orca options grouped like Orca's Print tab, with search and a help text per
+  option (tap the label).
+  - **Show advanced** hides or shows the advanced options.
+  - **Show changed** lists only the settings that differ from the profile (in an object's dialog: the ones the
+    object overrides). ↺ next to a changed value restores the profile value.
+
+## Slicing and printing
+
+- **Slice** slices every plate with objects (or one plate). The result card shows time, grams per filament and a
+  G-code download.
+- **Layers** mode shows the toolpaths: layer range or single layer, coloured by filament or by feature type.
+- The prime tower is placed automatically, including its brim; if it would hang off the bed it is moved and the
+  plate re-sliced.
+- **Send to U1** uploads the G-code; **Print now** uploads and starts it (refused while the printer is busy).
+
+## Undo
+
+Every edit is undoable, from any client, and the history survives restarts.

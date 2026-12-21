@@ -4,6 +4,8 @@ A phone-first web slicer for the **Snapmaker U1** (four toolheads, Full Spectrum
 home server, drives the real **Snapmaker Orca** slicing engine through its command line, and sends the result to the
 printer over Moonraker. Every browser tab, phone and AI agent (via MCP) edits the same live session.
 
+**Documentation:** https://chylek.github.io/u1-web-slicer/ (install, user guide, MCP tools, architecture).
+
 It is deliberately not a universal slicer: the printer profile, presets and printer integration are U1-only.
 
 ![Prepare view on a phone, after slicing the demo cube](docs/screenshot.png)
@@ -26,7 +28,7 @@ It is deliberately not a universal slicer: the printer profile, presets and prin
   kept on the bed: an overflowing tower is moved in and the plate re-sliced).
 - **Printer**: status, temperatures, RFID filament colours, camera with ETA, upload or upload-and-print.
 - **Undo/redo** for every edit, shared across all clients and persisted on disk.
-- **MCP server** with 45 tools so an AI agent can inspect and edit the same session the user sees.
+- **MCP server** with 48 tools so an AI agent can inspect and edit the same session the user sees.
 
 ## How it works
 
