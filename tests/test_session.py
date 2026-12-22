@@ -553,7 +553,7 @@ def test_arrange_all_places_each_plates_tower(new_session):
         if pl > 1:
             s.op({"op": "add_plate"})
         for e in (2, 3):
-            s.op({"op": "add_primitive", "shape": "box", "size": [100, 100, 20], "ext": e, "plate": pl})
+            s.op({"op": "add_primitive", "shape": "box", "size": [100, 150, 20], "ext": e, "plate": pl})
     for p in (1, 2):
         s.op({"op": "set_wipe", "x": 5, "y": 5, "plate": p})
     s.op({"op": "arrange", "all": True})
@@ -563,7 +563,39 @@ def test_arrange_all_places_each_plates_tower(new_session):
         assert (x, y) != (5, 5), p  # moved beside the repacked objects
         for o in s.on_plate(p):
             q = s.bbox(o)
-            assert x + f[0] >= q[1] or x + f[1] <= q[0], (p, q)  # beside, not on top
+            beside = x + f[0] >= q[1] or x + f[1] <= q[0]
+            assert beside or y + f[2] >= q[3] or y + f[3] <= q[2], (p, q)  # beside or behind, not on top
+
+
+def test_arrange_uses_the_whole_plate(new_session):
+    """8 wide cells + 24 small keys + prime tower fit one plate (the tower used to cost a full-depth strip, which
+    left room for one column of cells and spilled 20 objects onto a second plate)"""
+    s = new_session()
+    for size, n in (([101.2, 41.1, 40], 7), ([101.2, 20.5, 40], 1), ([7.5, 19, 3.4], 24)):
+        s.op({"op": "add_primitive", "shape": "box", "size": size, "ext": 2})
+        s.op({"op": "dup", "id": s.st["objects"][-1]["id"], "count": n - 1, "arrange": False}) if n > 1 else None
+    s.op({"op": "set_ext", "id": "o1", "part": 0, "ext": 3})  # second filament -> tower
+    s.op({"op": "arrange", "all": True})
+    assert len(s.st["objects"]) == 32 and s.nplates() == 1 and not s.off_bed() and not s.overlaps()
+    b, f, (x, y) = s.st["bed"], s.st["wipe"]["fp"], s.wipe_xy(1)
+    assert abs(y + f[3] - b["y1"]) < 4  # tower at the back edge, away from the door
+    qs = [s.bbox(o) for o in s.st["objects"]]
+    qs.append([x + f[0], x + f[1], y + f[2], y + f[3]])
+    for i, p in enumerate(qs):
+        for q in qs[i + 1 :]:
+            assert max(q[0] - p[1], p[0] - q[1], q[2] - p[3], p[2] - q[3]) > session.GAP - 0.01, (p, q)
+    pos = [o["m"][9:] for o in s.st["objects"]]
+    s.op({"op": "arrange", "plate": 1})
+    assert s.nplates() == 1
+    assert all(abs(a - c) < 0.01 for o, m in zip(s.st["objects"], pos) for a, c in zip(o["m"][9:], m))  # stable
+
+
+def test_arrange_object_that_leaves_no_room_for_the_tower(new_session):
+    s = new_session()
+    for ext in (2, 3):
+        s.op({"op": "add_primitive", "shape": "box", "size": [264, 264, 5], "ext": ext})
+    s.op({"op": "arrange", "all": True})
+    assert s.nplates() == 2 and not s.off_bed() and not s.overlaps()
 
 
 def test_tower_only_on_plates_that_need_it(new_session):

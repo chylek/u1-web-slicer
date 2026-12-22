@@ -1092,30 +1092,98 @@ class Session:
             w["pos"] = [pos[p - 1] if p <= len(pos) else [w["x"], w["y"]] for p in old_plates]
             w["x"], w["y"] = w["pos"][0]
 
-    def _pack(self, items):
-        """shelf-pack (o, bbox) items (tallest first) into one plate: returns (placed [(o, q, x, y)], W, H, leftover)"""
-        b, w = self.st["bed"], self.st["wipe"]
-        f = w["fp"]
-        ww = (f[1] - f[0] + GAP) if self.needs_tower([o for o, _ in items]) else 0
-        maxw, maxh = b["x1"] - b["x0"] - 2 * GAP - ww, b["y1"] - b["y0"] - 2 * GAP
-        total = sum((q[1] - q[0] + GAP) * (q[3] - q[2] + GAP) for _, q in items)
-        roww = min(maxw, max(*(q[1] - q[0] for _, q in items), math.sqrt(total) * 1.15))
-        x = y = rowh = W = 0
+    @staticmethod
+    def _fill(items, w, h, block=None):
+        """MaxRects, front-left first: put (o, bbox) items into a w x h area, GAP apart and clear of the `block`
+        rectangle; gaps beside and behind big objects get used too. Returns (placed [(o, q, x, y)], leftover)"""
+        free = [(0, 0, w + GAP, h + GAP)]  # every item carries its GAP on the right/back side
+
+        def cut(x0, y0, x1, y1):
+            out = set()
+            for a0, b0, a1, b1 in free:
+                if x0 >= a1 or x1 <= a0 or y0 >= b1 or y1 <= b0:
+                    out.add((a0, b0, a1, b1))
+                    continue
+                parts = (a0, b0, x0, b1), (x1, b0, a1, b1), (a0, b0, a1, y0), (a0, y1, a1, b1)
+                out.update(r for r in parts if r[2] - r[0] > GAP and r[3] - r[1] > GAP)
+            inside = lambda r, s: r != s and r[0] >= s[0] and r[1] >= s[1] and r[2] <= s[2] and r[3] <= s[3]
+            return [r for r in out if not any(inside(r, s) for s in out)]
+
+        if block:
+            free = cut(block[0] - GAP, block[1] - GAP, block[2] + GAP, block[3] + GAP)
         place, left = [], []
         for o, q in items:
-            sx, sy = q[1] - q[0], q[3] - q[2]
-            if x > 0 and x + sx > roww:
-                x = 0
-                y += rowh + GAP
-                rowh = 0
-            if place and y + sy > maxh:  # this plate is full -> spill over
+            sx, sy = q[1] - q[0] + GAP, q[3] - q[2] + GAP
+            spots = [(r[1], r[0]) for r in free if r[2] - r[0] >= sx - 1e-6 and r[3] - r[1] >= sy - 1e-6]
+            if not spots:
                 left.append((o, q))
                 continue
+            y, x = min(spots, key=lambda s: (round(s[0], 2), round(s[1], 2)))  # rounded: same input, same layout
             place.append((o, q, x, y))
-            x += sx + GAP
-            rowh = max(rowh, sy)
-            W = max(W, x - GAP)
-        return place, W, y + rowh, left
+            free = cut(x, y, x + sx, y + sy)
+        return place, left
+
+    def _pack(self, items):
+        """Lay (o, bbox) items out on one plate: the smallest roughly square block that holds them all, else as much
+        as the whole bed takes. The prime tower only blocks its own footprint at the back edge.
+        Returns (placed [(o, q, x, y)] in bed coordinates, tower (x, y) or None, leftover)"""
+        b, f = self.st["bed"], self.st["wipe"]["fp"]
+        bw, bh = b["x1"] - b["x0"], b["y1"] - b["y0"]
+        sizes = [(q[1] - q[0], q[3] - q[2]) for _, q in items]
+        widest, deepest = max(s[0] for s in sizes), max(s[1] for s in sizes)
+        # keep GAP to the bed edge, unless an object needs that space
+        maxw, maxh = min(bw, max(bw - 2 * GAP, widest)), min(bh, max(bh - 2 * GAP, deepest))
+        mx, my = (bw - maxw) / 2, (bh - maxh) / 2
+        tower = self.needs_tower([o for o, _ in items])
+        m = 3.01  # fix_wipe wants 3 mm to the bed edge
+        txs, ty = (b["x0"] + m - f[0], b["x1"] - m - f[1]), b["y1"] - m - f[3]  # back edge = away from the door
+        block = None
+        if tower:  # back-right corner, relative to the packing area
+            tx = txs[1] - b["x0"] - mx
+            block = (tx + f[0], ty + f[2] - b["y0"] - my, tx + f[1], ty + f[3] - b["y0"] - my)
+        orders = [
+            sorted(items, key=lambda t: key(round(t[1][1] - t[1][0], 2), round(t[1][3] - t[1][2], 2)))
+            for key in (lambda w, h: (-h, -w), lambda w, h: -w * h, lambda w, h: (-w, -h))
+        ]
+        side = math.sqrt(sum((w + GAP) * (h + GAP) for w, h in sizes))
+        best, area, w, h = None, -1, 0, 0
+        while (w, h) != (maxw, maxh) and not (best and not best[1]):
+            w, h = min(maxw, max(widest, side)), min(maxh, max(deepest, side))
+            side *= 1.08
+            for order in orders:
+                place, left = self._fill(order, w, h, block)
+                a = sum((q[1] - q[0]) * (q[3] - q[2]) for _, q, *_ in place)
+                if a > area:
+                    best, area = (place, left), a
+                if not left:
+                    break
+        place, left = best
+        if not place:  # bigger than the bed (or than what the tower leaves): alone on the plate, centred
+            (o, q), *left = orders[1]
+            place = [(o, q, (maxw - q[1] + q[0]) / 2, (maxh - q[3] + q[2]) / 2)]
+        tower = tower and self.needs_tower([o for o, *_ in place])
+        # centre the block; with a tower only as far as the tower still finds room at the back edge
+        W, H = max(x + q[1] - q[0] for _, q, x, _ in place), max(y + q[3] - q[2] for _, q, _, y in place)
+        dx, dy = (maxw - W) / 2, (maxh - H) / 2
+        for sx, sy in ((dx, dy), (dx, 0), (0, dy), (0, 0)):
+            ox, oy = b["x0"] + mx + sx, b["y0"] + my + sy
+            put = [(o, q, x + ox, y + oy) for o, q, x, y in place]
+            if not tower:
+                return put, None, left
+            behind = [
+                (x - GAP - f[1], x + q[1] - q[0] + GAP - f[0])
+                for _, q, x, y in put
+                if y + q[3] - q[2] + GAP > ty + f[2] + 1e-6
+            ]
+            mid = min(max(ox + W / 2 - (f[0] + f[1]) / 2, txs[0]), txs[1])
+            spots = [
+                t
+                for t in (mid, *txs, *(e for r in behind for e in r))
+                if txs[0] <= t <= txs[1] and all(t <= lo + 1e-6 or t >= hi - 1e-6 for lo, hi in behind)
+            ]
+            if spots:
+                return put, (min(spots, key=lambda t: abs(t - mid)), ty), left
+        return put, (txs[1], ty), left  # an oversized object leaves no room: fix_wipe has the last word
 
     def arrange(self, commit=True, plate=None, all_plates=False):
         """modifier-role objects ride along with the first object they overlap"""
@@ -1146,16 +1214,14 @@ class Session:
             self._commit()
 
     def _arrange(self, commit=True, plate=None, all_plates=False):
-        """shelf packing (tallest rows first) into a block centred on each plate; wipe tower right of it. Objects that
-        don't fit spill onto the next plate (new plates are added as needed). all_plates=True repacks everything from
-        plate 1 (fewest plates). ponytail: bbox-only, no rotation/nesting"""
+        """pack a plate's objects into a compact block around the bed centre, prime tower at the back edge (_pack).
+        Objects that don't fit spill onto the next plate (new plates are added as needed). all_plates=True repacks
+        everything from plate 1. ponytail: bbox-only, no rotation/nesting"""
         objs = [o for o in self.st["objects"] if not o.get("role")]  # modifier objects stay where the user put them
         if not objs:
             self.drop_empty_plates()
             return
-        b, w = self.st["bed"], self.st["wipe"]
-        f = w["fp"]
-        w["enabled"] = self.needs_tower()
+        self.st["wipe"]["enabled"] = self.needs_tower()
         if all_plates:
             todo, p, spill_to = [o for o in objs], 1, None
         else:
@@ -1165,20 +1231,15 @@ class Session:
                 self.drop_empty_plates()
                 return
             spill_to = self.nplates() + 1
-        items = sorted(((o, self.bbox(o)) for o in todo), key=lambda t: -(t[1][3] - t[1][2]))
+        items = [(o, self.bbox(o)) for o in todo]
         used = set()
         while items:
-            place, W, H, items = self._pack(items)
-            need = self.needs_tower([o for o, *_ in place])  # towers only where the plate has 2+ filaments
-            ww = (f[1] - f[0] + GAP) if need else 0
-            ox, oy = (b["x0"] + b["x1"]) / 2 - (W + ww) / 2, (b["y0"] + b["y1"]) / 2 - H / 2
-            for o, q, px, py in place:
+            place, tower, items = self._pack(items)
+            for o, q, x, y in place:
                 o["plate"] = p
-                self.translate(o, ox + px - q[0], oy + (H - py) - (q[3] - q[2]) - q[2])
-            if need:
-                self._set_wipe_xy(  # back edge, away from the door (front = low y)
-                    p, min(ox + W + GAP - f[0], b["x1"] - 3 - f[1]), b["y1"] - 3 - f[3]
-                )
+                self.translate(o, x - q[0], y - q[2])
+            if tower:  # only where the plate has 2+ filaments
+                self._set_wipe_xy(p, *tower)
             used.add(p)
             p = (p + 1) if spill_to is None else spill_to
             spill_to = None if spill_to is None else spill_to + 1
