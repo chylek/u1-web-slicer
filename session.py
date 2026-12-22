@@ -1235,16 +1235,21 @@ class Session:
                 out.append(o["name"])
         return out
 
-    def needs_tower(self, objs=None):
-        """a prime tower is only useful when the objects (default: all; or one plate's) use 2+ filaments
-        (parts, paint, or a mix = 2+ physical ones)"""
-        n, used = len(self.st["filaments"]), set()
+    def used_filaments(self, objs=None):
+        """filament numbers (physical and mix) that the objects' parts and paint refer to"""
+        used = set()
         for o in self.st["objects"] if objs is None else objs:
             used.update(e for e in o["ext"] if e)
             for p in self.geos[o["gid"]]["parts"]:
                 for c in p.get("paint") or ():
                     if c:
                         used |= paintree.used_states(c)
+        return used
+
+    def needs_tower(self, objs=None):
+        """a prime tower is only useful when the objects (default: all; or one plate's) use 2+ filaments
+        (parts, paint, or a mix = 2+ physical ones)"""
+        n, used = len(self.st["filaments"]), self.used_filaments(objs)
         return len(used) > 1 or any(e > n for e in used)
 
     def wipe_xy(self, p):
@@ -2344,6 +2349,9 @@ class Session:
             geos, objs = self._merged(self.on_plate(plate))
             w = self.st["wipe"]
             x, y = self.wipe_xy(plate)
+            # Orca's CLI counts a mix as one filament and then silently drops the prime tower
+            used, n = self.used_filaments(self.on_plate(plate)), len(self.st["filaments"])
+            lone_mix = len(used) == 1 and max(used) > n
             return threemf.build(
                 self.cfg,
                 geos,
@@ -2351,6 +2359,7 @@ class Session:
                 {"x": x, "y": y} if self.needs_tower(self.on_plate(plate)) else None,
                 self._mix_printable(),
                 self._ov(self.on_plate(plate)),
+                ghost_tool=self.mix_rows()[max(used) - n - 1][0][0] if lone_mix else None,
             )
         geos, objs = self._merged(self.st["objects"])
         objs = [

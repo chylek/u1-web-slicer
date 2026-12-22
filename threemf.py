@@ -425,7 +425,7 @@ def fit_flush(cfg):
     return cfg
 
 
-def build(cfg, geos, objects, wipe=None, mix=None, settings=None, plates=None):
+def build(cfg, geos, objects, wipe=None, mix=None, settings=None, plates=None, ghost_tool=None):
     """objects: [{gid, name, m, ext:[per part], plate?}] -> 3MF bytes (template cfg = project settings dict).
     plates = number of plates for a multi-plate project file (objects in plate-local coords are offset into Orca's plate
     grid and listed in <plate> blocks); None = one plate (what we slice)."""
@@ -545,6 +545,13 @@ def build(cfg, geos, objects, wipe=None, mix=None, settings=None, plates=None):
         z.writestr("3D/3dmodel.model", "\n".join(model))
         z.writestr("Metadata/model_settings.config", "\n".join(cf))
         z.writestr("Metadata/project_settings.config", json.dumps(cfg, indent=4))
+        if ghost_tool:  # a tool change above any print, never executed: only makes Orca count a 2nd filament
+            z.writestr(
+                "Metadata/custom_gcode_per_layer.xml",
+                '<?xml version="1.0" encoding="UTF-8"?><custom_gcodes_per_layer><plate><plate_info id="1"/>'
+                f'<layer top_z="1000" type="2" extruder="{ghost_tool}" color="" extra="" gcode="tool_change"/>'
+                '<mode value="MultiAsSingle"/></plate></custom_gcodes_per_layer>',
+            )
     return out.getvalue()
 
 

@@ -744,3 +744,15 @@ def test_multi_colours_follow_filament_colours(new_session):
         ui, _ = threemf.parse(data)
         assert ui["cfg"]["filament_multi_colors"] == ui["cfg"]["filament_colour"]
         assert ui["cfg"]["filament_colour"][1] == "#123456"
+
+
+def test_lone_mix_keeps_prime_tower(new_session):
+    """Orca drops the tower when the plate refers to a single filament, even a mix of two"""
+    s = new_session()
+    s.op({"op": "add_primitive", "shape": "box", "size": [10, 10, 10]})
+    xml = "Metadata/custom_gcode_per_layer.xml"
+    names = lambda: zipfile.ZipFile(io.BytesIO(s.build(plate=1))).namelist()
+    assert xml not in names()
+    s.op({"op": "mix_add", "a": 3, "b": 4, "gradient": [90, 10]})
+    s.op({"op": "set_ext", "id": "o1", "ext": 5})
+    assert xml in names()
