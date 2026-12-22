@@ -600,6 +600,42 @@ def test_arrange_counts_the_gap_to_the_tower_once(new_session):
     assert s.nplates() == 2 and not s.off_bed() and not s.overlaps()
 
 
+def test_arrange_gap_setting(new_session):
+    s = new_session()
+    assert s.state()["gap"] == session.GAP == 6
+    for i in range(9):
+        s.op({"op": "add_primitive", "shape": "box", "size": [83, 60, 5], "ext": 2 + i % 2})
+    s.st["result"] = {"ok": True}
+
+    def spacing():
+        """least distance (between objects, to the tower, to the bed edge) over all plates"""
+        f, b, ob, tw, ed = s.st["wipe"]["fp"], s.st["bed"], [], [], []
+        dist = lambda p, q: max(q[0] - p[1], p[0] - q[1], q[2] - p[3], p[2] - q[3])
+        for n in range(1, s.nplates() + 1):
+            qs, (x, y) = [s.bbox(o) for o in s.on_plate(n)], s.wipe_xy(n)
+            ob += [dist(p, q) for i, p in enumerate(qs) for q in qs[i + 1 :]]
+            tw += [dist(p, [x + f[0], x + f[1], y + f[2], y + f[3]]) for p in qs]
+            ed += [min(q[0] - b["x0"], b["x1"] - q[1], q[2] - b["y0"], b["y1"] - q[3]) for q in qs]
+        return round(min(ob), 2), round(min(tw), 2), round(min(ed), 2)
+
+    where = [list(o["m"]) for o in s.st["objects"]]
+    s.op({"op": "set_gap", "gap": 3})
+    assert [o["m"] for o in s.st["objects"]] == where and not s.st["result"].get("stale")  # only a setting
+    for gap in (1, 3, 6, 15):
+        s.op({"op": "arrange", "all": True, "gap": gap})
+        ob, tw, ed = spacing()
+        assert ob == gap and tw >= max(gap, 6) and ed >= min(max(gap, 3), 6), (gap, ob, tw, ed)
+    s.op({"op": "set_gap", "gap": 3})
+    s.undo()
+    assert s.gap() == 3  # not part of the undo history
+    s.new()
+    assert s.gap() == 3 and session.Session(s.jobs, s.art).gap() == 3  # kept for the next project and a restart
+    for bad in (0, -1, 51, float("nan"), "x"):
+        with pytest.raises(ValueError):
+            s.op({"op": "set_gap", "gap": bad})
+    assert s.gap() == 3
+
+
 def test_arrange_object_that_leaves_no_room_for_the_tower(new_session):
     s = new_session()
     for ext in (2, 3):

@@ -15,7 +15,7 @@ import gcodeprev
 import paintree
 import threemf
 
-GAP = 6
+GAP = 6  # mm: default object spacing; also the least clearance around the prime tower
 
 
 def parse_mix_row(row):
@@ -320,6 +320,7 @@ class Session:
         st = json.loads(row[1])
         res = self.st.get("result")
         st["result"] = dict(res, stale=True) if res else None  # undo/redo changes the plate too
+        st["gap"] = self.gap()
         locks = {o["id"]: o["lock"] for o in self.st["objects"] if o.get("lock")}
         for o in st["objects"]:
             if o["id"] in locks:
@@ -429,6 +430,7 @@ class Session:
     def state(self):
         s = dict(self.st)
         s["slicing"] = self.slicing
+        s["gap"] = self.gap()
         s["profile"], s["profile_modified"] = self.profile_status()
         s["my_changes"] = self.my_changes()
         s["objects"] = [
@@ -561,6 +563,7 @@ class Session:
         # width 30; after_slice() replaces it with the real G-code footprint
         w["fp"] = [-6, w["w"] * 1.85, -6, w["w"] * 1.85]
         self.st = {
+            "gap": self.gap() if self.st else GAP,
             "rev": self.rev,
             "name": Path(name).stem if name != "new" else "",
             "bed": ui["bed"],
@@ -1092,11 +1095,21 @@ class Session:
             w["pos"] = [pos[p - 1] if p <= len(pos) else [w["x"], w["y"]] for p in old_plates]
             w["x"], w["y"] = w["pos"][0]
 
+    def gap(self):
+        """space between objects that Arrange leaves (mm): a user setting, kept across projects and undo"""
+        return self.st.get("gap", GAP)
+
+    def set_gap(self, v):
+        v = float(v)
+        if not 1 <= v <= 50:
+            raise ValueError("gap must be 1 to 50 mm")
+        self.st["gap"] = v
+
     @staticmethod
-    def _fill(items, w, h, block=None):
-        """MaxRects, front-left first: put (o, bbox) items into a w x h area, GAP apart and clear of the `block`
+    def _fill(items, w, h, gap, block=None):
+        """MaxRects, front-left first: put (o, bbox) items into a w x h area, gap apart and clear of the `block`
         rectangle; gaps beside and behind big objects get used too. Returns (placed [(o, q, x, y)], leftover)"""
-        free = [(0, 0, w + GAP, h + GAP)]  # every item carries its GAP on the right/back side
+        free = [(0, 0, w + gap, h + gap)]  # every item carries its gap on the right/back side
 
         def cut(x0, y0, x1, y1):
             out = set()
@@ -1105,15 +1118,15 @@ class Session:
                     out.add((a0, b0, a1, b1))
                     continue
                 parts = (a0, b0, x0, b1), (x1, b0, a1, b1), (a0, b0, a1, y0), (a0, y1, a1, b1)
-                out.update(r for r in parts if r[2] - r[0] > GAP and r[3] - r[1] > GAP)
+                out.update(r for r in parts if r[2] - r[0] > gap and r[3] - r[1] > gap)
             inside = lambda r, s: r != s and r[0] >= s[0] and r[1] >= s[1] and r[2] <= s[2] and r[3] <= s[3]
             return [r for r in out if not any(inside(r, s) for s in out)]
 
         if block:
-            free = cut(block[0], block[1], block[2] + GAP, block[3] + GAP)  # items bring the gap on its left and front
+            free = cut(block[0], block[1], block[2] + gap, block[3] + gap)  # items bring the gap on its left and front
         place, left = [], []
         for o, q in items:
-            sx, sy = q[1] - q[0] + GAP, q[3] - q[2] + GAP
+            sx, sy = q[1] - q[0] + gap, q[3] - q[2] + gap
             spots = [(r[1], r[0]) for r in free if r[2] - r[0] >= sx - 1e-6 and r[3] - r[1] >= sy - 1e-6]
             if not spots:
                 left.append((o, q))
@@ -1127,31 +1140,32 @@ class Session:
         """Lay (o, bbox) items out on one plate: the smallest roughly square block that holds them all, else as much
         as the whole bed takes. The prime tower only blocks its own footprint at the back edge.
         Returns (placed [(o, q, x, y)] in bed coordinates, tower (x, y) or None, leftover)"""
-        b, f = self.st["bed"], self.st["wipe"]["fp"]
+        b, f, gap = self.st["bed"], self.st["wipe"]["fp"], self.gap()
+        tgap = max(gap, GAP)  # around the tower: its real footprint is only known after slicing
         bw, bh = b["x1"] - b["x0"], b["y1"] - b["y0"]
         sizes = [(q[1] - q[0], q[3] - q[2]) for _, q in items]
         widest, deepest = max(s[0] for s in sizes), max(s[1] for s in sizes)
-        # keep GAP to the bed edge, unless an object needs that space
-        maxw, maxh = min(bw, max(bw - 2 * GAP, widest)), min(bh, max(bh - 2 * GAP, deepest))
+        edge = min(max(gap, 3), GAP)  # margin to the bed edge, unless an object needs that space
+        maxw, maxh = min(bw, max(bw - 2 * edge, widest)), min(bh, max(bh - 2 * edge, deepest))
         mx, my = (bw - maxw) / 2, (bh - maxh) / 2
         tower = self.needs_tower([o for o, _ in items])
         m = 3.01  # fix_wipe wants 3 mm to the bed edge
         txs, ty = (b["x0"] + m - f[0], b["x1"] - m - f[1]), b["y1"] - m - f[3]  # back edge = away from the door
         block = None
         if tower:  # back-right corner, relative to the packing area
-            tx = txs[1] - b["x0"] - mx
-            block = (tx + f[0], ty + f[2] - b["y0"] - my, tx + f[1], ty + f[3] - b["y0"] - my)
+            tx, by, e = txs[1] - b["x0"] - mx, ty - b["y0"] - my, tgap - gap  # _fill itself adds `gap`
+            block = (tx + f[0] - e, by + f[2] - e, tx + f[1] + e, by + f[3] + e)
         orders = [
             sorted(items, key=lambda t: key(round(t[1][1] - t[1][0], 2), round(t[1][3] - t[1][2], 2)))
             for key in (lambda w, h: (-h, -w), lambda w, h: -w * h, lambda w, h: (-w, -h))
         ]
-        side = math.sqrt(sum((w + GAP) * (h + GAP) for w, h in sizes))
+        side = math.sqrt(sum((w + gap) * (h + gap) for w, h in sizes))
         best, area, w, h = None, -1, 0, 0
         while (w, h) != (maxw, maxh) and not (best and not best[1]):
             w, h = min(maxw, max(widest, side)), min(maxh, max(deepest, side))
             side *= 1.08
             for order in orders:
-                place, left = self._fill(order, w, h, block)
+                place, left = self._fill(order, w, h, gap, block)
                 a = sum((q[1] - q[0]) * (q[3] - q[2]) for _, q, *_ in place)
                 if a > area:
                     best, area = (place, left), a
@@ -1171,9 +1185,9 @@ class Session:
             if not tower:
                 return put, None, left
             behind = [
-                (x - GAP - f[1], x + q[1] - q[0] + GAP - f[0])
+                (x - tgap - f[1], x + q[1] - q[0] + tgap - f[0])
                 for _, q, x, y in put
-                if y + q[3] - q[2] + GAP > ty + f[2] + 1e-6
+                if y + q[3] - q[2] + tgap > ty + f[2] + 1e-6
             ]
             mid = min(max(ox + W / 2 - (f[0] + f[1]) / 2, txs[0]), txs[1])
             spots = [
@@ -1249,9 +1263,9 @@ class Session:
         if commit:
             self._commit()
 
-    def place_free(self, o, gap=GAP):
+    def place_free(self, o):
         """move o to the free spot nearest the bed centre (other objects + wipe tower count as obstacles)"""
-        b, w = self.st["bed"], self.st["wipe"]
+        b, w, gap = self.st["bed"], self.st["wipe"], self.gap()
         q = self.bbox(o)
         sx, sy = q[1] - q[0], q[3] - q[2]
         boxes = [self.bbox(x) for x in self.on_plate(o.get("plate", 1)) if x is not o]
@@ -1452,6 +1466,10 @@ class Session:
                 self.st["result"] = None
                 self._commit(record=False)
                 return {"ok": True, "rev": self.rev}
+            if k == "set_gap":  # for the next arrange; objects stay put, so the slice stays valid
+                self.set_gap(r["gap"])
+                self._commit(record=False)
+                return {"ok": True, "rev": self.rev, "msg": f"Arrange leaves {self.gap():g} mm between objects"}
             if k == "checkout":  # lock + export the object for external editing
                 import secrets
 
@@ -1948,7 +1966,7 @@ class Session:
                     o["pcfg"] = [dict(p) for p in self.pcfg(src)]
                     o["plate"] = src.get("plate", 1)
                     q = self.bbox(src)
-                    self.translate(o, q[1] - q[0] + GAP)
+                    self.translate(o, q[1] - q[0] + self.gap())
                 if r.get("arrange", True):
                     self.arrange(commit=False, plate=src.get("plate", 1))
             elif k == "del":
@@ -2028,7 +2046,9 @@ class Session:
                         self.st["objects"].insert(i0 + n, self.st["objects"].pop())
                         self.drop(no)
                     msg = f"{o['name']} split into {len(solid)} objects"
-            elif k == "arrange":  # {plate?} one plate (spills to new plates) | {all: true} repack everything
+            elif k == "arrange":  # {plate?} one plate (spills to new plates) | {all: true} repack everything; {gap?} mm
+                if r.get("gap") is not None:
+                    self.set_gap(r["gap"])
                 self.arrange(commit=False, plate=int(r.get("plate") or 1), all_plates=bool(r.get("all")))
                 msg = f"arranged on {self.nplates()} plate(s)"
             elif k == "set_plate":  # move an object to another plate (plates+1 = new plate)
@@ -2185,6 +2205,7 @@ class Session:
             "project": st["name"] or "(unsaved)",
             "bed": st["bed"],
             "plates": self.nplates(),
+            "arrange_gap": self.gap(),
             "filaments": [{"filament": i + 1, **f} for i, f in enumerate(self.fil_info())],
             "mixes": mixes,
             "objects": objs,

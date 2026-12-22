@@ -1137,7 +1137,17 @@ function objList() {
     const r = await op({op: 'arrange', all: true});
     if (r) toast(r.msg);
   };
-  bar.append(np, aa);
+  const gl = el('label', 'gap', 'Gap'),
+    gs = el('select');
+  gs.title = 'Space between objects when arranging (the prime tower always keeps at least 6 mm)';
+  for (const v of [...new Set([1, 2, 3, 4, 5, 6, 8, 10, 15, 20, S.gap])].sort((a, b) => a - b))
+    gs.add(new Option(`${v} mm`, v, false, v === S.gap));
+  gs.onchange = async () => {
+    const r = await op({op: 'set_gap', gap: +gs.value});
+    if (r) toast(r.msg);
+  };
+  gl.append(gs);
+  bar.append(np, aa, gl);
   L.append(bar);
 }
 function objRows(L, list) {

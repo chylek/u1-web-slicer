@@ -234,8 +234,17 @@ TOOLS = {
         "Auto-arrange one plate's objects around the bed centre (default plate 1), or all=true to repack every "
         "object onto as few plates as needed "
         "(objects that don't fit spill onto new plates). Places the wipe tower next to them.",
-        {"plate": PLATE, "all": {"type": "boolean", "default": False}},
-        lambda a: op(op="arrange", all=True) if a.get("all") else op(op="arrange", plate=a.get("plate", 1)),
+        {
+            "plate": PLATE,
+            "all": {"type": "boolean", "default": False},
+            "gap": {
+                "type": "number",
+                "minimum": 1,
+                "maximum": 50,
+                "description": "mm between objects (normally 6); kept for later arranges, in the user's UI too",
+            },
+        },
+        lambda a: op(op="arrange", all=bool(a.get("all")), plate=a.get("plate", 1), gap=a.get("gap")),
     ),
     "set_plate": (
         "Move an object to another plate (plates+1 creates a new plate); it is placed in a free spot there.",

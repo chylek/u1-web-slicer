@@ -24,6 +24,9 @@ redo, save), the **tool bar** on the left and a **bottom sheet** with three tabs
 - Tap an object to select it; the gizmo moves, rotates or scales it. The tool bar has lay on face, drop to bed,
   duplicate, split, arrange, paint, the object settings dialog and delete.
 - **Plates**: arrange can spill objects onto new plates; each plate is sliced and printed separately.
+- **Gap** (under the object list): the space arrange leaves between objects, 6 mm by default. Smaller fits more on a
+  plate, but brims of neighbours may touch. The prime tower always keeps at
+  least 6 mm, the bed edge at least 3 mm.
 - **Object settings** (sliders icon): name, position, rotation, scale or size in mm, and per-object print
   settings. Empty fields inherit the project value.
 - **Parts**: modifiers (own settings for a region), negative volumes, support blockers and enforcers. Each part can

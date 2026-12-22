@@ -1539,3 +1539,18 @@ img.cam {
   padding: 0 4px;
   cursor: pointer;
 }
+.plbar .gap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--mut);
+}
+.plbar .gap select {
+  height: 36px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: rgba(0, 0, 0, 0.25);
+  padding: 0 8px;
+  color: var(--fg);
+}
