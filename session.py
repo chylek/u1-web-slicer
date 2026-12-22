@@ -1110,7 +1110,7 @@ class Session:
             return [r for r in out if not any(inside(r, s) for s in out)]
 
         if block:
-            free = cut(block[0] - GAP, block[1] - GAP, block[2] + GAP, block[3] + GAP)
+            free = cut(block[0], block[1], block[2] + GAP, block[3] + GAP)  # items bring the gap on its left and front
         place, left = [], []
         for o, q in items:
             sx, sy = q[1] - q[0] + GAP, q[3] - q[2] + GAP

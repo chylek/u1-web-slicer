@@ -590,6 +590,16 @@ def test_arrange_uses_the_whole_plate(new_session):
     assert all(abs(a - c) < 0.01 for o, m in zip(s.st["objects"], pos) for a, c in zip(o["m"][9:], m))  # stable
 
 
+def test_arrange_counts_the_gap_to_the_tower_once(new_session):
+    """a 191 mm wide object fits beside the tower with one 6 mm gap, not with two"""
+    s = new_session()
+    for size, n in (([191, 200, 5], 2), ([40, 40, 5], 5)):
+        for i in range(n):
+            s.op({"op": "add_primitive", "shape": "box", "size": size, "ext": 2 + i % 2})
+    s.op({"op": "arrange", "all": True})
+    assert s.nplates() == 2 and not s.off_bed() and not s.overlaps()
+
+
 def test_arrange_object_that_leaves_no_room_for_the_tower(new_session):
     s = new_session()
     for ext in (2, 3):
