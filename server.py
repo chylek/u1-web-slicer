@@ -676,7 +676,7 @@ class H(BaseHTTPRequestHandler):
         self.end_headers()
         try:
             while True:
-                self.wfile.write(f"event: state\ndata: {st}\n\n".encode() if st else b": ping\n\n")
+                self.wfile.write(f"event: state\ndata: {st}\n\n".encode() if st else b"event: ping\ndata: 1\n\n")
                 self.wfile.flush()
                 try:
                     st = q_.get(timeout=15)

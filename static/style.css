@@ -513,7 +513,8 @@ button:disabled {
 .mixed .fields select {
   flex: 1;
 }
-.mixed .fields input {
+.mixed .fields input,
+.mixed .mut input[type='number'] {
   width: 70px;
   flex: none;
   height: 40px;

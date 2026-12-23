@@ -1498,7 +1498,12 @@ function printerCard() {
   return c;
 }
 const deClass = (d) => (d < 5 ? 'good' : d < 12 ? 'ok' : 'bad');
-const optLabel = (o) => (o.kind === 'phys' ? `Filament ${o.ext}` : `Mix ${o.ids.join('+')} · ${o.weights.join('/')} %`);
+const optLabel = (o) =>
+  o.kind === 'phys'
+    ? `Filament ${o.ext}`
+    : o.gradient
+      ? `Fade ${o.ids.join('+')} · ${o.gradient.join('→')} % up`
+      : `Mix ${o.ids.join('+')} · ${o.weights.join('/')} %`;
 async function colourMapDialog(source) {
   toast('Matching colours…');
   let r = await busy(req('/api/colours/plan?source=' + source));
