@@ -133,6 +133,11 @@ button:disabled {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+@media (max-width: 480px) {
+  #projName {
+    display: none; /* no room for more than a letter; the sheet shows the name */
+  }
+}
 .ibtn {
   width: 44px;
   height: 44px;
@@ -143,18 +148,31 @@ button:disabled {
 }
 
 #rail {
+  --top: calc(74px + env(safe-area-inset-top, 0px));
   position: fixed;
-  top: calc(74px + env(safe-area-inset-top, 0px));
+  top: var(--top);
   left: 10px;
   border-radius: var(--r);
+  /* top to bottom, then the next column where the sheet leaves too little height (--free = its top edge, set in resize).
+     A plain column-wrap box does not grow with its columns, a vertical writing mode does */
   display: flex;
-  flex-direction: column;
+  flex-wrap: wrap;
+  writing-mode: vertical-lr;
+  max-height: max(90px, calc(var(--free, 100vh) - var(--top) - 10px));
   gap: 2px;
   padding: 4px;
   z-index: 4;
 }
+@media (max-width: 400px) {
+  #rail {
+    --top: calc(120px + env(safe-area-inset-top, 0px)); /* a second column would run under #views */
+  }
+}
+#rail > * {
+  writing-mode: horizontal-tb;
+}
 #rail .ibtn {
-  height: 40px;
+  height: clamp(36px, calc((var(--free, 100vh) - var(--top) - 50px) / 10), 40px); /* one column where that is enough */
 }
 .gzw {
   position: relative;
@@ -296,6 +314,8 @@ button:disabled {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  overflow-y: auto; /* several plates or long warnings scroll here, they must not push the tabs out */
+  min-height: 52px; /* the bar */
 }
 #result .rt {
   display: flex;
@@ -587,6 +607,7 @@ button:disabled {
   border-radius: 10px;
   padding: 8px 10px;
   font-size: 13px;
+  white-space: pre-line;
 }
 #result .warn span {
   flex: 1;
@@ -615,6 +636,7 @@ button:disabled {
 }
 #body {
   flex: 1;
+  min-height: 64px;
   overflow: auto;
   padding: 0 10px 12px;
   -webkit-overflow-scrolling: touch;
@@ -839,6 +861,7 @@ input[type='range'] {
   top: calc(72px + env(safe-area-inset-top, 0px));
   left: 50%;
   transform: translateX(-50%);
+  width: max-content; /* left: 50% would leave it only half of the screen */
   max-width: 88vw;
   padding: 10px 16px;
   border-radius: 12px;
@@ -846,6 +869,7 @@ input[type='range'] {
   border: 1px solid var(--line);
   z-index: 11;
   box-shadow: 0 8px 30px rgba(0, 0, 0, 0.4);
+  white-space: pre-line; /* one message per line */
 }
 #toast.err {
   background: #4a2420;
@@ -1253,6 +1277,11 @@ body.paint #rail,
 body.paint #views {
   display: none;
 }
+/* they sit on top of the sheet: over the full one they would cover the top bar */
+#sheet[data-state='full'] ~ #prevbar,
+#sheet[data-state='full'] ~ #paintbar {
+  display: none;
+}
 @media (min-width: 900px) and (min-height: 560px) and (pointer: fine) {
   #paintbar {
     left: 84px;
@@ -1280,7 +1309,8 @@ body.paint #views {
   #head {
     padding-top: 14px;
   }
-  #views {
+  #views,
+  body > #pip {
     right: 404px;
   }
   .mbox {
@@ -1374,6 +1404,9 @@ body.paint #views {
   font-weight: 400;
 }
 
+#result > * {
+  flex-shrink: 0;
+}
 #result .rbar {
   display: flex;
   align-items: center;
@@ -1384,6 +1417,13 @@ body.paint #views {
 }
 #result .rbar span {
   flex: 1;
+}
+#result .rbar b {
+  color: #ffd57a;
+  font-weight: 600;
+}
+#result:not(.min) .rbar b {
+  display: none; /* told in full below */
 }
 #result .rbar .ibtn {
   width: 32px;
@@ -1445,7 +1485,7 @@ img.cam {
   width: 170px;
   padding: 6px;
   border-radius: 14px;
-  z-index: 5;
+  z-index: 4; /* below the sheet, which holds Slice and Print */
   cursor: pointer;
 }
 #pip .mon {
@@ -1522,6 +1562,12 @@ img.cam {
   border-color: var(--accent, #ff7a33);
 }
 
+/* a key the project does not have: older Orca */
+.frm.unset .meta::after {
+  content: "not set: Orca's default";
+  font-size: 10.5px;
+  color: var(--mut);
+}
 .frm.chg .lt .lt::before,
 .frm.chg > .lab > .lt::before {
   content: '●';

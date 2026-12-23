@@ -17,7 +17,7 @@
     <canvas id="cv"></canvas>
 
     <header id="top" class="glass">
-      <button id="fileBtn" class="pill">
+      <button id="fileBtn" class="pill" title="Projects">
         <span class="ic" data-i="folder"></span><span id="projName">Open project</span
         ><span class="ic sm" data-i="chev"></span>
       </button>
@@ -101,8 +101,8 @@
           <div class="card">
             <div class="ct">Wipe tower</div>
             <div class="fields">
-              <label>X <input id="wx" type="number" inputmode="decimal" /></label
-              ><label>Y <input id="wy" type="number" inputmode="decimal" /></label>
+              <label>X <input id="wx" inputmode="decimal" /></label
+              ><label>Y <input id="wy" inputmode="decimal" /></label>
             </div>
             <small class="mut">You can also drag the tower in the 3D view.</small>
           </div>
@@ -116,6 +116,7 @@
           <b id="mtitle"></b><button class="ibtn" id="mclose"><span class="ic" data-i="x"></span></button>
         </div>
         <div id="mbody"></div>
+        <div id="mfoot" class="mfoot" hidden></div>
       </div>
     </div>
     <div id="prevbar" class="glass" hidden>

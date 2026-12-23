@@ -236,6 +236,9 @@ class TransformControls extends Controls {
 
 		if ( this.axis !== null ) {
 
+			this._root.updateMatrixWorld();   // u1web: turn the helper plane to this axis now; on touch no hover did it before, and the start point came from the plane of the last axis
+			this._down = pointer;   // u1web
+
 			if ( pointer !== null ) _raycaster.setFromCamera( pointer, this.camera );
 
 			const planeIntersect = intersectObjectWithRay( this._plane, _raycaster, true );
@@ -399,9 +402,8 @@ class TransformControls extends Controls {
 
 			if ( axis.search( 'XYZ' ) !== - 1 ) {
 
-				let d = this.pointEnd.length() / this.pointStart.length();
-
-				if ( this.pointEnd.dot( this.pointStart ) < 0 ) d *= - 1;
+				// u1web: from the pixels moved to the right or up, e-fold per 70 (= about the length of a handle). The stock ratio of the distances to the centre has no limit when the centre is hit
+				const d = Math.exp( ( ( pointer.x - this._down.x ) * this.domElement.clientWidth + ( pointer.y - this._down.y ) * this.domElement.clientHeight ) / 140 );
 
 				_tempVector2.set( d, d, d );
 
@@ -413,7 +415,9 @@ class TransformControls extends Controls {
 				_tempVector.applyQuaternion( this._worldQuaternionInv );
 				_tempVector2.applyQuaternion( this._worldQuaternionInv );
 
-				_tempVector2.divide( _tempVector );
+				// u1web: per length of a handle, as if its end had been grabbed. The stock ratio end / start has no limit near the centre either
+				const len = 0.5 * this._gizmo.picker.scale.children.find( ( h ) => h.name === 'XYZ' ).scale.x;
+				for ( const a of [ 'x', 'y', 'z' ] ) _tempVector2[ a ] = 1 + ( _tempVector2[ a ] - _tempVector[ a ] ) * ( _tempVector[ a ] < 0 ? - 1 : 1 ) / len;
 
 				if ( axis.search( 'X' ) === - 1 ) {
 
