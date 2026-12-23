@@ -503,3 +503,13 @@ def test_modifier_volume_is_a_region_in_a_turned_object(new_session):
 def test_part_settings_are_known():
     assert "wall_loops" in threemf.PART_SETTINGS and "enable_support" not in threemf.PART_SETTINGS
     assert threemf.PART_SETTINGS < threemf.OBJ_SETTINGS
+
+
+def test_a_collision_of_a_closed_project_leaves_the_open_one_alone(new_session):
+    s = new_session()
+    for e in (1, 2):
+        s.op({"op": "add_primitive", "size": [20, 20, 20], "ext": e})
+    s.build(plate=1)
+    before = json.dumps(s.st["wipe"])
+    s._sliced[1] = ("another project", *s._sliced[1][1:])
+    assert s.tower_hit(1) == [] and json.dumps(s.st["wipe"]) == before

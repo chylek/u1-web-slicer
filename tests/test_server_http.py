@@ -1,103 +1,17 @@
 """The HTTP server with a stand-in for the Orca CLI: what gets sliced, reused, marked stale, aborted and cleaned up, and
 that every request gets a readable JSON reply."""
 
-import http.client
-import importlib
 import io
 import json
 import socket
-import sys
 import threading
 import time
 import urllib.parse
 import zipfile
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-import pytest
 from test_colour_3mf import foreign
 
 import threemf
-
-ORCA = """#!{python}
-# FAKE: "sleep s", "say text" (a log line) or "fail"
-import pathlib, sys, time
-out = pathlib.Path(sys.argv[sys.argv.index("--outputdir") + 1])
-for ln in pathlib.Path({plan!r}).read_text().splitlines():
-    k, _, v = ln.partition(" ")
-    if k == "sleep":
-        time.sleep(float(v))
-    elif k == "say":
-        print(v, flush=True)
-    elif k == "fail":
-        sys.exit(1)
-g = ";TYPE:Outer wall\\n;Z:0.2\\n;HEIGHT:0.2\\nG1 Z0.2\\nG1 X10 Y10 F600\\nG1 X20 Y10 E1\\nG1 X20 Y20 E1\\n"
-(out / "plate_1.gcode").write_text("M83\\n" + g + "; estimated printing time (normal mode) = 1m 0s\\n")
-"""
-
-
-class Client:
-    """the server module + requests to it"""
-
-    def __init__(self, server, port, plan):
-        self.mod, self.S, self.port, self.plan = server, server.S, port, plan
-
-    def raw(self, path, body=None, **head):
-        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=20)
-        c.request("GET" if body is None else "POST", path, body, head)
-        r = c.getresponse()
-        return r.status, r.read(), r
-
-    def __call__(self, path, body=None, **head):
-        code, b, _ = self.raw(path, body if body is None or isinstance(body, bytes) else json.dumps(body), **head)
-        return code, json.loads(b)
-
-    def ok(self, path, body=None):
-        code, r = self(path, body)
-        assert code == 200, r
-        return r
-
-    def box(self, plate=1):
-        return self.ok("/api/op", {"op": "add_primitive", "shape": "box", "size": [10, 10, 10], "plate": plate})
-
-    def bg(self, path, body):
-        """run a request in the background -> function that waits for its reply"""
-        out = []
-        t = threading.Thread(target=lambda: out.append(self(path, body)))
-        t.start()
-        return lambda: (t.join(20), out[0])[1]
-
-    def wait(self, cond, what="condition"):
-        end = time.time() + 10
-        while not cond():
-            assert time.time() < end, f"timeout: {what}"
-            time.sleep(0.01)
-
-
-@pytest.fixture
-def srv(tmp_path, monkeypatch):
-    plan, orca = tmp_path / "plan", tmp_path / "orca"
-    plan.write_text("")
-    orca.write_text(ORCA.format(python=sys.executable, plan=str(plan)))
-    orca.chmod(0o755)
-    monkeypatch.setenv("U1WEB_DATA", str(tmp_path / "data"))
-    monkeypatch.setenv("U1WEB_MODELS", str(tmp_path / "models"))
-    monkeypatch.setenv("U1WEB_ORCA_BIN", str(orca))
-    monkeypatch.setenv("U1WEB_ORCA_CONTAINER", "")
-    monkeypatch.setenv("U1_HOST", "")
-    mods = ("config", "printer", "server")
-    for m in mods:
-        sys.modules.pop(m, None)
-    server = importlib.import_module("server")
-    h = ThreadingHTTPServer(("127.0.0.1", 0), server.H)
-    threading.Thread(target=h.serve_forever, args=(0.02,), daemon=True).start()
-    try:
-        yield Client(server, h.server_port, plan)
-    finally:
-        server.stop_slice()
-        h.shutdown()
-        h.server_close()
-        for m in mods:
-            sys.modules.pop(m, None)
 
 
 # ---------- slicing
@@ -384,42 +298,6 @@ def test_state_is_not_read_in_the_middle_of_an_edit(srv):
 
 
 # ---------- printer
-@pytest.fixture
-def moonraker(srv, monkeypatch):
-    """a printer on localhost; .fail = (path part, HTTP code, message), .spools = its print_task_config"""
-
-    class M(BaseHTTPRequestHandler):
-        fail = ("", 0, "")
-        spools = {"filament_type": ["PLA"]}
-
-        def log_message(self, *a):
-            pass
-
-        def do_GET(self):
-            self.rfile.read(int(self.headers.get("Content-Length", 0)))
-            part, code, msg = M.fail
-            if code and part in self.path:
-                o, c = {"error": {"code": code, "message": msg}}, code
-            elif "metadata" in self.path:
-                o, c = {"error": {"code": 404, "message": "no metadata"}}, 404
-            else:
-                o, c = {"result": {"status": {"print_stats": {}, "print_task_config": M.spools}}}, 200
-            b = json.dumps(o).encode()
-            self.send_response(c)
-            self.send_header("Content-Length", str(len(b)))
-            self.end_headers()
-            self.wfile.write(b)
-
-        do_POST = do_GET
-
-    h = ThreadingHTTPServer(("127.0.0.1", 0), M)
-    threading.Thread(target=h.serve_forever, args=(0.02,), daemon=True).start()
-    monkeypatch.setattr(srv.mod.printer, "HOST", f"127.0.0.1:{h.server_port}")
-    yield M
-    h.shutdown()
-    h.server_close()
-
-
 def test_unreachable_printer_is_said_everywhere(srv, monkeypatch):
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))  # bound but not listening: refused

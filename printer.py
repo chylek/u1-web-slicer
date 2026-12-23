@@ -16,7 +16,7 @@ BUSY = ("printing", "paused")
 
 
 class PrinterError(OSError):
-    code = None  # HTTP status when the printer answered, but with an error
+    pass
 
 
 def _http(path, timeout=5, **req):
@@ -31,9 +31,7 @@ def _http(path, timeout=5, **req):
             why = json.loads(e.read())["error"]["message"]
         except (OSError, ValueError, LookupError, TypeError):
             why = f"HTTP {e.code} {e.reason}"
-        err = PrinterError(f"the printer answered: {why}")
-        err.code = e.code
-        raise err from e
+        raise PrinterError(f"the printer answered: {why}") from e
     except (OSError, http.client.HTTPException) as e:
         raise PrinterError(f"printer unreachable ({HOST}): {e}") from e
 
@@ -72,7 +70,11 @@ def status():
     if cav is not None:
         temps["chamber"] = round(cav)
     prog = (q.get("virtual_sdcard") or {}).get("progress", 0)
-    remaining = _remaining(ps.get("filename"), ps.get("print_duration") or 0, prog) if ps.get("state") in BUSY else None
+    remaining = None
+    if ps.get("state") in BUSY:
+        remaining = _remaining(ps.get("filename"), ps.get("print_duration") or 0, prog)
+    else:
+        _est.clear()
     return {
         "host": HOST,
         "remaining_s": remaining,
@@ -85,18 +87,21 @@ def status():
     }
 
 
-_est = {}  # filename -> slicer estimate (s)
+_est = {}  # filename -> slicer estimate (s) of the running print
 
 
 def _remaining(fn, done, prog):
     """seconds left: slicer estimate early on, file-progress extrapolation later (it's skewed by slow/fast sections).
     ponytail: linear blend by progress, like Mainsail; per-layer times from the G-code would be more exact."""
-    if fn and fn not in _est:
-        try:
-            _est[fn] = _get("/server/files/metadata?filename=" + urllib.parse.quote(fn)).get("estimated_time")
-        except (OSError, ValueError):
-            _est[fn] = None
     est = _est.get(fn)
+    if fn and est is None:
+        try:  # early in a print the printer may not have read the file yet: ask again next time
+            est = _get("/server/files/metadata?filename=" + urllib.parse.quote(fn)).get("estimated_time")
+        except OSError:
+            pass
+        _est.clear()
+        if est:
+            _est[fn] = est
     by_slicer = max(est - done, 0) if est else None
     by_file = done / prog - done if prog > 0.01 else None
     if by_slicer is None:
@@ -107,13 +112,8 @@ def _remaining(fn, done, prog):
 
 
 def exists(name):
-    try:
-        _get("/server/files/metadata?filename=" + urllib.parse.quote(name))
-        return True
-    except PrinterError as e:
-        if e.code == 404:
-            return False
-        raise
+    """from the file list: the metadata (404) may be missing although the file is there"""
+    return any(f["path"] == name for f in _get("/server/files/list?root=gcodes"))
 
 
 def upload(path, name, start=False):
@@ -135,6 +135,7 @@ def upload(path, name, start=False):
     )
     head = {"Content-Type": f"multipart/form-data; boundary={b}"}
     res = json.loads(_http("/server/files/upload", 300, data=body, method="POST", headers=head))
+    _est.clear()  # the name may be that of the running print's file
     return {
         "ok": True,
         "file": res.get("item", {}).get("path", name),

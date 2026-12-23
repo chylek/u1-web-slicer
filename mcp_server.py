@@ -3,106 +3,141 @@
 (server.py on :3060), so every change is live in the phone UI.  Register: .mcp.json -> "u1web"."""
 
 import json
+import subprocess
 import sys
+import time
+import urllib.error
 import urllib.request
+from http.client import HTTPException
 from pathlib import Path
+from urllib.parse import urlparse
 
 import config
 
 API = config.URL
+WAIT = 15  # s: a service that is being restarted is back by then (deploy/u1web.service: RestartSec=10)
 SCHEMA = json.loads((Path(__file__).parent / "static/schema.json").read_text())
 
 
-def ensure_server():
-    """start server.py if nothing answers at U1WEB_URL (a systemd unit is optional); log goes to <data>/server.log"""
-    import subprocess
-    import time
-
+def start_server():
+    """only with U1WEB_AUTOSTART=1: next to a service manager this copy would take the service's port and stay there,
+    later with old code. Log: <data>/server.log"""
     config.DATA.mkdir(parents=True, exist_ok=True)
-    subprocess.Popen(
-        [sys.executable, str(Path(__file__).parent / "server.py")],
-        cwd=Path(__file__).parent,
-        start_new_session=True,
-        stdout=open(config.DATA / "server.log", "a"),
-        stderr=subprocess.STDOUT,
-    )
-    time.sleep(2)
+    with open(config.DATA / "server.log", "a") as log:
+        subprocess.Popen(
+            [sys.executable, str(Path(__file__).parent / "server.py")],
+            cwd=Path(__file__).parent,
+            start_new_session=True,
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+        )
 
 
-def http(path, body=None, retry=True):
+def http(path, body=None):
+    """the server's reply; a refusal is {"error": ...}. When nobody is there yet the request waits for the server"""
     req = urllib.request.Request(
         API + path, data=None if body is None else json.dumps(body).encode(), method="GET" if body is None else "POST"
     )
-    try:
-        with urllib.request.urlopen(req, timeout=900) as r:
-            return json.loads(r.read())
-    except urllib.error.HTTPError as e:
-        return json.loads(e.read() or b"{}") or {"error": str(e)}
-    except urllib.error.URLError:
-        if not retry:
-            raise
-        ensure_server()
-        return http(path, body, retry=False)
+    start = config.AUTOSTART and urlparse(API).hostname in ("127.0.0.1", "localhost", "::1")
+    end = time.time() + WAIT
+    while True:
+        try:  # a slice takes up to 15 minutes per plate, and the server always answers
+            with urllib.request.urlopen(req, timeout=None if path == "/api/slice" else 900) as r:
+                return json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            try:
+                return json.loads(e.read())
+            except ValueError:  # e.g. the error page of a proxy
+                return {"error": f"{API} answered HTTP {e.code} {e.reason}"}
+        except urllib.error.URLError as e:
+            if not isinstance(e.reason, ConnectionRefusedError):
+                raise ValueError(f"can't reach the u1web server at {API}: {e.reason}") from e
+            if time.time() > end:
+                if not start:
+                    raise ValueError(
+                        f"the u1web server at {API} is not running: start it (its service, or python3 server.py; "
+                        "docs/mcp.md: U1WEB_AUTOSTART)"
+                    ) from e
+                start_server()
+                start, end = False, time.time() + WAIT
+        except TimeoutError as e:
+            raise ValueError("no answer for 15 minutes; get_scene shows whether the change was made") from e
+        except (ConnectionError, HTTPException) as e:
+            raise ValueError(
+                "the server stopped before it answered; get_scene shows whether the change was made"
+            ) from e
+        except ValueError as e:
+            raise ValueError(f"{API} did not answer with JSON: is this the u1web server?") from e
+        time.sleep(0.3)
 
 
-def op(**kw):
-    r = http("/api/op", kw)
-    if r.get("error"):
+def ask(path, body=None):
+    """like http(), but a refusal raises"""
+    r = http(path, body)
+    if isinstance(r, dict) and r.get("error"):
         raise ValueError(r["error"])
     return r
 
 
-def part_index(obj, part):
-    if part is None or isinstance(part, int):
-        return part
-    if str(part).isdigit():
-        return int(part)
-    o = next((o for o in http("/api/summary")["objects"] if obj in (o["id"], o["name"])), None)
-    hit = [p["index"] for p in (o or {"parts": []})["parts"] if p["name"].lower() == str(part).lower()]
-    if not hit:
-        raise ValueError(f"part '{part}' not found in '{obj}'")
-    return hit[0]
+def op(**kw):
+    return ask("/api/op", kw)
 
 
 def map_colours(source, overrides):
-    plan = http(f"/api/colours/plan?source={source}")
-    if plan.get("error"):
-        raise ValueError(plan["error"])
+    plan = ask(f"/api/colours/plan?source={source}")
     choice = {str(t["id"]): t["best"] for t in plan["targets"]}
     choice.update({str(k): v for k, v in overrides.items()})
     return op(op="apply_colour_map", filaments=plan["filaments"], map=choice)
 
 
 def find_settings(query, per_object=False, limit=25):
-    q = query.lower()
-    st = http("/api/state")
-    out = []
+    """every word must occur; settings whose own name matches come first, the basic ones before the advanced"""
+    words, hits = query.lower().split(), []
     for pg in SCHEMA["pages"]:
         for gr in pg["groups"]:
             for k in gr["opts"]:
                 o = SCHEMA["opts"][k]
                 if per_object and not o["obj"]:
                     continue
-                if q in " ".join([k, o["label"], o["tip"], pg["name"], gr["name"]]).lower():
-                    out.append(
-                        {
-                            "key": k,
-                            "label": o["label"],
-                            "section": f"{pg['name']} / {gr['name']}",
-                            "type": o["type"],
-                            "unit": o["side"],
-                            "options": [e[0] for e in o["enum"]] if o["enum"] else None,
-                            "per_object": o["obj"],
-                            "level": "advanced" if o["adv"] else "basic",
-                            "value": st["overrides"].get(k, st["settings"].get(k)),
-                            "help": o["tip"][:300],
-                        }
+                name = f"{k} {o['label']}".lower()
+                text = f"{name} {o['tip']} {pg['name']} {gr['name']}".lower()
+                if all(w in text for w in words):
+                    hits.append(
+                        (not all(w in name for w in words), o["adv"], len(hits), k, f"{pg['name']} / {gr['name']}")
                     )
-    return out[:limit] or f"no setting matches '{query}'"
+    if not hits:
+        return f"no setting matches '{query}'"
+    hits.sort()
+    st, out = ask("/api/state"), []
+    for *_, k, section in hits[:limit]:
+        o = SCHEMA["opts"][k]
+        out.append(
+            {
+                "key": k,
+                "label": o["label"],
+                "section": section,
+                "type": o["type"],
+                "unit": o["side"],
+                "options": [e[0] for e in o["enum"]] if o["enum"] else None,
+                "per_object": o["obj"],
+                "level": "advanced" if o["adv"] else "basic",
+                "value": st["overrides"].get(k, st["settings"].get(k)),
+                "help": o["tip"][:300],
+            }
+        )
+    if more := [h[3] for h in hits[limit:]]:
+        out.append(
+            {
+                "more": f"{len(more)} more match, only their keys are listed: search for a key or more words",
+                "keys": more,
+            }
+        )
+    return out
 
 
 def filament_presets(t=None):
-    d = http("/api/filaments")
+    d = ask("/api/filaments")
     return [
         {
             "name": n,
@@ -123,8 +158,11 @@ SLOT = {"type": "integer", "minimum": 1, "description": "project filament slot, 
 FILAMENT = {"type": "integer", "description": "filament number, 1-based; the mixes follow the physical ones"}
 TOOLS = {
     "get_scene": (
-        "Current session: project, filaments, mixes, objects (id, name, parts+filament, position, size, "
-        "rotation, scale, per-object overrides), wipe tower, global overrides, last slice result.",
+        "Current session: project, filaments, mixes, objects (id, name, plate, parts+filament, position, size, "
+        "z_bottom = height of the bottom above the bed, rotation, scale, per-object overrides; `role` = the whole "
+        "object acts as a modifier, negative volume or support blocker/enforcer for what it overlaps, isn't printed; "
+        "`locked_by` = checked out), wipe tower per plate, print profile + my_changes (what the user changed on top of "
+        "it), global overrides (profile and changes together), last slice result.",
         {},
         lambda a: http("/api/summary"),
     ),
@@ -134,7 +172,8 @@ TOOLS = {
         lambda a: http("/api/files"),
     ),
     "open_project": (
-        "Open a 3MF from the models folder (replaces the session). `warnings` = what of the file can't be kept.",
+        "Open a 3MF from the models folder (replaces the session, stops a running slice). `warnings` = what of the "
+        "file can't be kept.",
         {"path": {"type": "string"}},
         lambda a: http("/api/open", {"path": a["path"]}),
     ),
@@ -156,7 +195,7 @@ TOOLS = {
     "set_filament_preset": (
         "Load an Orca filament preset (see list_filament_presets) into a project filament slot 1-4: type, "
         "temperatures, "
-        "speeds/flow, retraction, cooling. Sync from the printer does this automatically when the loaded "
+        "speeds/flow, retraction, cooling. sync_printer_colours and map_colours do it by themselves when the loaded "
         "material differs.",
         {"filament": SLOT, "preset": {"type": "string"}},
         lambda a: op(op="set_filament_preset", filament=a["filament"], preset=a["preset"]),
@@ -190,7 +229,7 @@ TOOLS = {
         "Assign a filament (1-based; mixes continue after the physical ones) to an object, or to one part "
         "(index or name).",
         {"object": OBJ, "filament": FILAMENT, "part": {"type": ["integer", "string"]}},
-        lambda a: op(op="set_ext", id=a["object"], ext=a["filament"], part=part_index(a["object"], a.get("part"))),
+        lambda a: op(op="set_ext", id=a["object"], ext=a["filament"], part=a.get("part")),
     ),
     "transform_object": (
         "Absolute placement: x/y of the bbox centre and z = bottom height in mm (0 = on the bed; omitted = unchanged), "
@@ -218,8 +257,8 @@ TOOLS = {
         ),
     ),
     "duplicate_object": (
-        "Make copies of an object, then auto-arrange.",
-        {"object": OBJ, "count": {"type": "integer", "default": 1}},
+        "Make copies of an object (at most 100 at a time), then auto-arrange its plate.",
+        {"object": OBJ, "count": {"type": "integer", "minimum": 1, "maximum": 100, "default": 1}},
         lambda a: op(op="dup", id=a["object"], count=a.get("count", 1)),
     ),
     "split_object": (
@@ -244,7 +283,7 @@ TOOLS = {
                 "description": "mm between objects (normally 6); kept for later arranges, in the user's UI too",
             },
         },
-        lambda a: op(op="arrange", all=bool(a.get("all")), plate=a.get("plate", 1), gap=a.get("gap")),
+        lambda a: op(op="arrange", all=a.get("all"), plate=a.get("plate", 1), gap=a.get("gap")),
     ),
     "set_plate": (
         "Move an object to another plate (plates+1 creates a new plate); it is placed in a free spot there.",
@@ -258,13 +297,15 @@ TOOLS = {
         lambda a: op(op="del_plate", plate=a["plate"]),
     ),
     "set_wipe_tower": (
-        "Move the wipe (prime) tower; x/y = Orca wipe_tower_x/y (its real footprint is in get_scene).",
-        {"x": {"type": "number"}, "y": {"type": "number"}},
-        lambda a: op(op="set_wipe", x=a["x"], y=a["y"]),
+        "Move the wipe (prime) tower of a plate (default 1; every plate has its own). x/y = Orca wipe_tower_x/y, "
+        "footprint around it: get_scene.wipe_tower.footprints. A place outside the bed is refused.",
+        {"x": {"type": "number"}, "y": {"type": "number"}, "plate": PLATE},
+        lambda a: op(op="set_wipe", x=a["x"], y=a["y"], plate=a.get("plate")),
     ),
     "find_settings": (
-        "Search the Orca print settings (label, key, section, help text) and show current values plus "
-        "basic/advanced level. Use before set_settings.",
+        "Search the Orca print settings (label, key, section, help text; every word must occur) and show current "
+        "values plus basic/advanced level: 25 in full, matches by name first, of the rest only the keys. Use before "
+        "set_settings.",
         {"query": {"type": "string"}, "per_object": {"type": "boolean", "default": False}},
         lambda a: find_settings(a["query"], a.get("per_object", False)),
     ),
@@ -375,7 +416,7 @@ TOOLS = {
         lambda a: op(
             op="set_part",
             id=a["object"],
-            part=part_index(a["object"], a["part"]),
+            part=a["part"],
             **{
                 k: v
                 for k, v in {"cfg": a.get("settings"), "ext": a.get("filament"), "name": a.get("name")}.items()
@@ -386,7 +427,7 @@ TOOLS = {
     "remove_part": (
         "Delete a part/modifier from an object (not the last solid part).",
         {"object": OBJ, "part": {"type": ["integer", "string"]}},
-        lambda a: op(op="del_part", id=a["object"], part=part_index(a["object"], a["part"])),
+        lambda a: op(op="del_part", id=a["object"], part=a["part"]),
     ),
     "merge_objects": (
         "Group objects: the source object's volumes (filament, settings, paint, world position kept) become parts "
@@ -399,7 +440,7 @@ TOOLS = {
         "Take a solid part out of its object: it becomes its own object (same place, dropped to the bed), or with "
         "'into' a part of another object (stays where it is in the world).",
         {"object": OBJ, "part": {"type": ["integer", "string"]}, "into": OBJ},
-        lambda a: op(op="extract_part", id=a["object"], part=part_index(a["object"], a["part"]), into=a.get("into")),
+        lambda a: op(op="extract_part", id=a["object"], part=a["part"], into=a.get("into")),
     ),
     "paint_region": (
         "Paint triangles of an object by rule (no clicking): every given selector must match. World mm (see "
@@ -448,7 +489,8 @@ TOOLS = {
     ),
     "send_to_printer": (
         "Upload the last sliced G-code of `plate` (default: first sliced plate; each plate is its own G-code, "
-        "printed one after another) to the U1 as `name` (.gcode added). If the file exists you get "
+        "printed one after another) to the U1 as `name` (.gcode added; default: the project's name, plus _plateN when "
+        "it has several plates). If the file exists you get "
         "{exists:true} — ask, then repeat with overwrite=true. If the plate changed since slicing you get "
         "{stale:true}: slice again (stale_ok=true sends the old G-code anyway). start=true also starts printing "
         "(refused while the printer is printing/paused) — "
@@ -463,11 +505,11 @@ TOOLS = {
         lambda a: http(
             "/api/printer/send",
             {
-                "start": bool(a.get("start")),
+                "start": a.get("start"),
                 "plate": a.get("plate"),
                 "name": a.get("name"),
-                "overwrite": bool(a.get("overwrite")),
-                "stale_ok": bool(a.get("stale_ok")),
+                "overwrite": a.get("overwrite"),
+                "stale_ok": a.get("stale_ok"),
             },
         ),
     ),
@@ -523,8 +565,8 @@ TOOLS = {
             "keep": {
                 "type": "array",
                 "items": {"type": "string"},
-                "description": "global only: setting keys the user changed (state.my_changes) to keep on top of the "
-                "new profile; omitted = all of them are replaced",
+                "description": "global only: setting keys from get_scene.my_changes to keep on top of the new "
+                "profile; omitted = all of the user's changes are dropped, so ask or keep them",
             },
         },
         lambda a: op(
@@ -533,7 +575,7 @@ TOOLS = {
             name=a["name"],
             keep=a.get("keep"),
             id=a.get("object"),
-            part=part_index(a["object"], a.get("part")) if a.get("part") is not None else None,
+            part=a.get("part"),
         ),
     ),
     "save_profile": (
@@ -561,8 +603,8 @@ TOOLS = {
     ),
     "checkout_object": (
         "Lock an object and export it as a single-object Orca 3MF for external editing (geometry, parts with subtypes, "
-        "per-triangle paint_color = Orca code: filament 1 '4', 2 '8', 3 '0C', 4 '1C', 5 '2C'...). Returns path "
-        "+ token. "
+        "per-triangle paint_color = Orca code: filament 1 '4', 2 '8', 3 '0C', 4 '1C', 5 '2C'...). Returns token + "
+        "path, and data_path = the same below the server's data folder (Docker: ./data on the host). "
         "While locked the UI/other ops can't change it (only its place). Edit the file in place (keep it one object), "
         "then checkin_object.",
         {"object": OBJ},
@@ -572,7 +614,7 @@ TOOLS = {
         "Replace the checked-out object's geometry/parts/paint from the (edited) 3MF and unlock it. Position (also the "
         "height of its bottom), object settings, "
         "part settings (matched by part name, same names by their order) stay; filaments come from the file and must "
-        "exist in the project. path defaults to the checkout file.",
+        "exist in the project. path (absolute, or below the data folder) defaults to the checkout file.",
         {
             "object": OBJ,
             "token": {"type": "string"},
@@ -594,8 +636,10 @@ TOOLS = {
     ),
     "slice": (
         "Slice with Snapmaker Orca (20-60 s per plate): every plate with objects, or just `plate`. Returns "
-        "totals plus `plates` (per plate: time, grams, G-code URL or error). An object above the bed that touches "
-        "another one is made part of it first: `merged` lists these, undo takes it back.",
+        "totals plus `plates` (per plate: time, grams, G-code URL or error; ok with an `error` = some plates failed). "
+        "Plates that didn't change keep their G-code. An object above the bed that touches "
+        "another one is made part of it first: `merged` lists these, undo takes it back. If your call times out, the "
+        "slice goes on: call again, it waits for the running one (`joined`).",
         {"plate": PLATE},
         lambda a: http("/api/slice", {"plate": a.get("plate")}),
     ),
@@ -604,7 +648,7 @@ TOOLS = {
         "that file exists and isn't the one this project was opened from or saved to, you get {ok:false, exists:true}: "
         "ask, then repeat with overwrite=true or another name.",
         {"name": {"type": "string"}, "overwrite": {"type": "boolean", "default": False}},
-        lambda a: http("/api/save", {"name": a.get("name"), "overwrite": a.get("overwrite") is True}),
+        lambda a: http("/api/save", {"name": a.get("name"), "overwrite": a.get("overwrite")}),
     ),
 }
 REQUIRED = {
@@ -636,18 +680,48 @@ REQUIRED = {
     "find_settings": ["query"],
     "set_settings": ["settings"],
     "remove_mix": ["index"],
+    "replace_colour": ["from", "to"],
 }
 
 
-def handle(m):
-    meth = m.get("method")
+JSON_TYPES = {  # numbers as text are left to the server, it says what is wrong with them
+    "string": str,
+    "boolean": bool,
+    "object": dict,
+    "array": list,
+    "integer": (int, float, str),
+    "number": (int, float, str),
+}
+
+
+def check_args(name, args):
+    """the arguments as the tool declares them, null left out. A wrong one is refused, never guessed or dropped: the
+    text "false" for `start` must not start a print"""
+    props = TOOLS[name][1]
+    args = {k: v for k, v in args.items() if v is not None}
+    for k, v in args.items():
+        if k not in props:
+            raise ValueError(f"{name} has no argument '{k}'" + (f", only {', '.join(props)}" if props else ""))
+        if v == "":  # for `object` it would mean the whole project
+            raise ValueError(f"{k} must not be empty")
+        types = props[k]["type"] if isinstance(props[k]["type"], list) else [props[k]["type"]]
+        if not any(isinstance(v, JSON_TYPES[t]) and isinstance(v, bool) == (t == "boolean") for t in types):
+            raise ValueError(f"{k} must be {' or '.join(types)}, not {json.dumps(v)}")
+        if v not in props[k].get("enum", [v]):
+            raise ValueError(f"{k} must be one of {', '.join(props[k]['enum'])}, not '{v}'")
+    if missing := [k for k in REQUIRED.get(name, []) if k not in args]:
+        raise ValueError(f"missing argument: {', '.join(missing)}")
+    return args
+
+
+def handle(meth, params):
     if meth == "initialize":
         return {
-            "protocolVersion": m["params"].get("protocolVersion", "2025-06-18"),
+            "protocolVersion": params.get("protocolVersion", "2025-06-18"),
             "capabilities": {"tools": {}},
             "serverInfo": {"name": "u1web", "version": config.VERSION},
             "instructions": f"Snapmaker U1 slicer session shared live with the user's browser UI ({API}). "
-            "Call get_scene first; edits are visible to the user immediately.",
+            "Call get_scene first; edits are visible to the user immediately. An edit that fails changes nothing.",
         }
     if meth == "ping":
         return {}
@@ -663,32 +737,52 @@ def handle(m):
             ]
         }
     if meth == "tools/call":
-        name, args = m["params"]["name"], m["params"].get("arguments") or {}
+        name, args = params.get("name"), params.get("arguments") or {}
+        if name not in TOOLS or not isinstance(args, dict):
+            raise ValueError("the arguments must be an object" if name in TOOLS else f"unknown tool: {name}")
         try:
-            res = TOOLS[name][2](args)
-            err = isinstance(res, dict) and bool(res.get("error"))
+            res = TOOLS[name][2](check_args(name, args))
+            err = isinstance(res, dict) and bool(res.get("error")) and not res.get("ok")  # ok + error: a part failed
+        except KeyError as e:
+            res, err = {"error": f"missing argument: {e.args[0]}"}, True
         except Exception as e:
             res, err = {"error": str(e)}, True
         return {
             "content": [{"type": "text", "text": res if isinstance(res, str) else json.dumps(res, ensure_ascii=False)}],
             "isError": err,
         }
-    raise LookupError(meth)
+    raise LookupError(f"method not found: {meth}")
+
+
+def reply(line):
+    """one line from the client -> the JSON-RPC reply, None for a notification. A bad line must not end the server"""
+    mid = None
+    try:
+        m = json.loads(line)
+        if not isinstance(m, dict) or not isinstance(m.get("params") or {}, dict):
+            code, msg = -32600, "a request is an object with method, id and params"
+        elif "id" not in m:  # e.g. notifications/initialized
+            return None
+        else:
+            mid = m["id"]
+            return {"jsonrpc": "2.0", "id": mid, "result": handle(m.get("method"), m.get("params") or {})}
+    except json.JSONDecodeError as e:
+        code, msg = -32700, f"not valid JSON: {e}"
+    except LookupError as e:
+        code, msg = -32601, str(e.args[0])
+    except ValueError as e:
+        code, msg = -32602, str(e)
+    except Exception as e:
+        code, msg = -32603, f"internal error ({type(e).__name__}: {e})"
+    return {"jsonrpc": "2.0", "id": mid, "error": {"code": code, "message": msg}}
 
 
 def main():
+    sys.stdin.reconfigure(encoding="utf-8", errors="replace")
     for line in sys.stdin:
-        if not line.strip():
-            continue
-        m = json.loads(line)
-        if "id" not in m:  # notification (e.g. notifications/initialized)
-            continue
-        try:
-            out = {"jsonrpc": "2.0", "id": m["id"], "result": handle(m)}
-        except LookupError as e:
-            out = {"jsonrpc": "2.0", "id": m["id"], "error": {"code": -32601, "message": f"method not found: {e}"}}
-        sys.stdout.write(json.dumps(out) + "\n")
-        sys.stdout.flush()
+        if line.strip() and (out := reply(line)):
+            sys.stdout.write(json.dumps(out) + "\n")
+            sys.stdout.flush()
 
 
 if __name__ == "__main__":

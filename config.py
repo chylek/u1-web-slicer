@@ -7,6 +7,8 @@ Variables (all optional):
                            (default <data>/models)
   U1WEB_PORT               HTTP port of server.py (default 3060)
   U1WEB_URL                where mcp_server.py reaches the server (default http://127.0.0.1:<port>)
+  U1WEB_AUTOSTART          1 = mcp_server.py starts server.py on this computer when nothing answers for 15 s. Never
+                           together with a service (systemd, docker): the copy would take its port (default off)
   U1WEB_ORCA_CONTAINER     run the Snapmaker Orca CLI inside this docker container via `docker exec`
                            (default empty = run U1WEB_ORCA_BIN directly, as the docker image does)
   U1WEB_ORCA_USER          user inside the container (default abc, the linuxserver.io convention)
@@ -17,6 +19,7 @@ Variables (all optional):
 """
 
 import os
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -27,12 +30,14 @@ if _env_file.exists():
         _line = _line.strip()
         if _line and not _line.startswith("#") and "=" in _line:
             _k, _v = _line.split("=", 1)
-            os.environ.setdefault(_k.strip(), _v.strip().strip("\"'"))
+            _q = re.match(r"""\s*(["'])(.*?)\1""", _v)  # KEY="value" # comment
+            os.environ.setdefault(_k.strip(), _q[2] if _q else re.split(r"(?:^|\s)#", _v)[0].strip())
 
 DATA = Path(os.environ.get("U1WEB_DATA") or Path.home() / ".local/share/u1web").expanduser()
 MODELS = Path(os.environ.get("U1WEB_MODELS") or DATA / "models").expanduser()
 PORT = int(os.environ.get("U1WEB_PORT") or 3060)
 URL = os.environ.get("U1WEB_URL") or f"http://127.0.0.1:{PORT}"
+AUTOSTART = os.environ.get("U1WEB_AUTOSTART") == "1"
 ORCA_CONTAINER = os.environ.get("U1WEB_ORCA_CONTAINER", "")
 ORCA_USER = os.environ.get("U1WEB_ORCA_USER") or "abc"
 ORCA_BIN = os.environ.get("U1WEB_ORCA_BIN") or "/opt/orca/bin/snapmaker-orca"

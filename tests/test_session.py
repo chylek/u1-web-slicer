@@ -554,12 +554,12 @@ def test_arrange_all_places_each_plates_tower(new_session):
         for e in (2, 3):
             s.op({"op": "add_primitive", "shape": "box", "size": [100, 150, 20], "ext": e, "plate": pl})
     for p in (1, 2):
-        s.op({"op": "set_wipe", "x": 5, "y": 5, "plate": p})
+        s.op({"op": "set_wipe", "x": 8, "y": 8, "plate": p})
     s.op({"op": "arrange", "all": True})
     f = s.st["wipe"]["fp"]
     for p in range(1, s.nplates() + 1):
         x, y = s.wipe_xy(p)
-        assert (x, y) != (5, 5), p  # moved beside the repacked objects
+        assert (x, y) != (8, 8), p  # moved beside the repacked objects
         for o in s.on_plate(p):
             q = s.bbox(o)
             beside = x + f[0] >= q[1] or x + f[1] <= q[0]

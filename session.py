@@ -97,6 +97,15 @@ def opt_recipe(o):
     return colormix.norm((int(o["a"]), int(o["b"])), (100 - int(o.get("pct", 50)), int(o.get("pct", 50))))
 
 
+def flag(r, k, default=False):
+    """a yes/no field of a request. Only a real true or false counts: the text "false" would mean yes to Python"""
+    if r.get(k) is None:
+        return default
+    if not isinstance(r[k], bool):
+        raise ValueError(f"{k} must be true or false, not {r[k]!r}")
+    return r[k]
+
+
 def may_mix(fils):
     """the slots of filaments [{type, loaded?}] that may be mixed with each other: loaded, of one material"""
     by = {}
@@ -802,7 +811,7 @@ class Session:
         several. self.add_warnings: what of the files could not be kept"""
         with self._edit():
             files = files or [(data, name)]
-            plate = self._plate(plate or 1, new=True)
+            plate = self._plate(plate, new=True, default=1)
             ids, notes, self.add_skipped, self.add_warnings = [], [], [], []
             for d, n in files:
                 try:
@@ -977,6 +986,26 @@ class Session:
         except (TypeError, ValueError, OverflowError):
             raise ValueError(f"{what} must be a whole number, not {v!r}") from None
 
+    @staticmethod
+    def _num(v, what):
+        try:
+            if isinstance(v, bool) or not math.isfinite(float(v)):
+                raise ValueError
+            return float(v)
+        except (TypeError, ValueError, OverflowError):
+            raise ValueError(f"{what} must be a number, not {v!r}") from None
+
+    def _xyz(self, v, what, none=False):
+        """[x, y, z]; none: an axis may be null"""
+        if not isinstance(v, (list, tuple)) or len(v) != 3:
+            raise ValueError(f"{what} must be three numbers [x, y, z], not {v!r}")
+        return [None if none and c is None else self._num(c, what) for c in v]
+
+    def _size(self, v):
+        if min(size := self._xyz(v, "size")) <= 0:
+            raise ValueError("every side must be more than 0 mm")
+        return size
+
     def _filament(self, v, mixes=True, none=False):
         """a filament number: 1-based, the mixes follow the physical ones; none: 0 = no filament is allowed too"""
         i, n = self._int(v, "filament"), len(self.st["filaments"])
@@ -985,9 +1014,9 @@ class Session:
             raise ValueError(f"filament {i} does not exist (the project has 1 to {top})")
         return i
 
-    def _plate(self, v, new=False):
-        """a plate number, 1-based; new: the one after the last is allowed too"""
-        p = self._int(v, "plate")
+    def _plate(self, v, new=False, default=None):
+        """a plate number, 1-based; new: the one after the last is allowed too; default: when it is left out"""
+        p = default if v is None and default else self._int(v, "plate")
         if not 1 <= p <= self.nplates() + new:
             raise ValueError(f"plate {p} does not exist")
         return p
@@ -1110,24 +1139,27 @@ class Session:
         rot = degrees about Z or [rx, ry, rz];
         scale = uniform % or [sx, sy, sz] % (negative = mirrored); None inside a list keeps that axis.
         What isn't given stays exactly as is"""
-        x, y, z = (None if v is None else float(v) for v in (x, y, z))
+        x, y, z = self._xyz([x, y, z], "a position", none=True)
+        many = lambda v: isinstance(v, (list, tuple))
+        if scale is not None:
+            scale = self._xyz(scale, "scale", none=True) if many(scale) else self._num(scale, "scale")
+        if rot is not None:
+            rot = self._xyz(rot, "rotation", none=True) if many(rot) else self._num(rot, "rotation")
         b, m = self.bbox(o), o["m"]
         cx, cy, z0 = (b[0] + b[1]) / 2, (b[2] + b[3]) / 2, b[4]
         r0, s0 = self.decompose(o)
         # both change the matrix as it is instead of building a new one: a mirrored or skewed object stays that way
         if scale is not None:
-            one = not isinstance(scale, (list, tuple))
-            if one and float(scale) <= 0:
-                raise ValueError(f"the scale must be more than 0 %, not {scale}")
-            for i, w in enumerate([math.copysign(float(scale), v) for v in s0] if one else scale):
+            if not many(scale) and scale <= 0:
+                raise ValueError(f"the scale must be more than 0 %, not {scale:g}")
+            for i, w in enumerate(scale if many(scale) else [math.copysign(scale, v) for v in s0]):
                 if w is not None:
-                    if not float(w):
+                    if not w:
                         raise ValueError("the scale of an axis can't be 0 %")
-                    f = float(w) / 100 / s0[i]
+                    f = w / 100 / s0[i]
                     m[3 * i : 3 * i + 3] = [v * f for v in m[3 * i : 3 * i + 3]]
         if rot is not None:
-            r1 = [v if w is None else float(w) for v, w in zip(r0, rot)] if isinstance(rot, (list, tuple)) else None
-            r1 = r1 or [*r0[:2], float(rot)]
+            r1 = [v if w is None else w for v, w in zip(r0, rot)] if many(rot) else [*r0[:2], rot]
             if r1 != r0:  # turn back by r0, then by r1
                 A, B = self.compose(r0), self.compose(r1)
                 for i in (0, 3, 6):
@@ -1190,16 +1222,23 @@ class Session:
     def _region(self, o, r):
         """paint_region selectors (world mm, all must match) -> region(part) for _tree_paint"""
         W, INF = self._world(o), 1e9
-        num = lambda k, d: d if r.get(k) is None else float(r[k])
+        num = lambda k, d: d if r.get(k) is None else self._num(r[k], k)
+
+        def fields(k, **kinds):
+            """the fields of selector k, checked; None when it isn't given"""
+            v = r.get(k)
+            if v is not None and (not isinstance(v, dict) or {*v} != {*kinds}):
+                raise ValueError(f"{k} needs exactly {', '.join(kinds)}, not {v!r}")
+            return v and [check(v[f], f"{k}.{f}") for f, check in kinds.items()]
+
         cls = [paintree.box([num(f"{a}_min", -INF) for a in "xyz"], [num(f"{a}_max", INF) for a in "xyz"])]
-        if r.get("sphere"):
-            cls.append(paintree.sphere(tuple(r["sphere"]["center"]), float(r["sphere"]["radius"])))
-        if r.get("box"):
-            cls.append(paintree.box(r["box"]["min"], r["box"]["max"]))
-        if r.get("slab"):  # diagonal stripe: world mm between two parallel planes, d = dot(p, normal)
-            sl = r["slab"]
-            ln = math.hypot(*sl["normal"]) or 1
-            cls.append(paintree.slab([c / ln for c in sl["normal"]], float(sl["d_min"]), float(sl["d_max"])))
+        if s := fields("sphere", center=self._xyz, radius=self._num):
+            cls.append(paintree.sphere(tuple(s[0]), s[1]))
+        if s := fields("box", min=self._xyz, max=self._xyz):
+            cls.append(paintree.box(*s))
+        if s := fields("slab", normal=self._xyz, d_min=self._num, d_max=self._num):
+            ln = math.hypot(*s[0]) or 1  # diagonal stripe: world mm between two parallel planes, d = dot(p, normal)
+            cls.append(paintree.slab([c / ln for c in s[0]], *s[1:]))
         if r.get("inside_part") is not None:  # its bounding box in the object, which may be turned: 3 pairs of planes
             pv = self.geos[o["gid"]]["parts"][self.part_index(o, r["inside_part"])]["verts"]
             o0, *axes = self.to_local(o, [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)])
@@ -1213,7 +1252,7 @@ class Session:
                 raise ValueError(f"facing must be side, {', '.join(self.FACING)} or [x, y, z], not '{face}'")
             face = self.FACING[face]
         if face and face != "side":
-            if not (ln := math.hypot(*face)):
+            if not (ln := math.hypot(*self._xyz(face, "facing"))):
                 raise ValueError("facing needs a direction, not [0, 0, 0]")
             face = [c / ln for c in face]
         m = o["m"]
@@ -1382,7 +1421,7 @@ class Session:
         return self.st.get("gap", GAP)
 
     def set_gap(self, v):
-        v = float(v)
+        v = self._num(v, "gap")
         if not 1 <= v <= 50:
             raise ValueError("gap must be 1 to 50 mm")
         self.st["gap"] = v
@@ -1710,6 +1749,8 @@ class Session:
         """Orca found toolpaths of plate p in each other's way -> the objects its prime tower stands on. None: the tower
         may be bigger than we think. Count on that until a slice shows the real size, or Arrange would put it back"""
         with self._edit():
+            if self._sliced.get(p, [self.st.get("proj")])[0] != self.st.get("proj"):  # another one was opened meanwhile
+                return []
             f, (x, y) = self.tower(p), self.wipe_xy(p)
             if not f:
                 return []
@@ -1960,14 +2001,15 @@ class Session:
                         f.unlink()
                 safe = re.sub(r"[^\w.-]+", "_", o["name"])
                 path = d / f"{safe}-{o['id']}-{token}.3mf"
+                below = str(path.relative_to(self.jobs))  # in docker the data folder has another path on the host
                 write_file(path, threemf.build(self.cfg, self.geos, [self._build_obj(o)]))
                 locks[o["id"]] = {"token": token, "by": r.get("by", "MCP"), "since": time.time(), "path": str(path)}
                 self._commit(record=False)
-                return {"ok": True, "token": token, "path": str(path), "object": o["id"]}
+                return {"ok": True, "token": token, "path": str(path), "data_path": below, "object": o["id"]}
             if k == "release":  # unlock without changes (token, or force)
                 o = self.obj(r["id"])
                 lk = self.st["locks"].pop(o["id"], None)
-                if lk and not r.get("force") and r.get("token") != lk["token"]:
+                if lk and not flag(r, "force") and r.get("token") != lk["token"]:
                     raise ValueError("wrong token (use force to break the lock)")
                 self._commit(record=False)
                 return {"ok": True, "rev": self.rev, "msg": f"{o['name']} released"}
@@ -1976,7 +2018,7 @@ class Session:
                 lk = self.st["locks"].pop(o["id"], None)
                 if not lk or r.get("token") != lk["token"]:
                     raise ValueError("object is not checked out with this token")
-                data = Path(r.get("path") or lk["path"]).read_bytes()
+                data = (self.jobs / (r.get("path") or lk["path"])).read_bytes()
                 ui, geos = threemf.parse(data)
                 if len(ui["objects"]) != 1:
                     raise ValueError(f"expected exactly 1 object in the 3MF, found {len(ui['objects'])}")
@@ -2004,7 +2046,7 @@ class Session:
                         f"the file uses filament {bad[0]}, the project has 1 to {top}: correct the file (extruder, "
                         "paint_color) or add the mix again, then check it in"
                     )
-                if r.get("use_file_transform"):
+                if flag(r, "use_file_transform"):
                     o["m"] = no["m"]
                 self.translate(o, dz=bottom - self.bbox(o)[4])
                 msg = (
@@ -2017,7 +2059,7 @@ class Session:
                 u = self._profiles()
                 vals = (
                     PRESETS.get(name)
-                    if kind == "global" and name in PRESETS and not r.get("user")
+                    if kind == "global" and name in PRESETS and not flag(r, "user")
                     else u.get(kind, {}).get(name)
                 )
                 if vals is None:
@@ -2067,17 +2109,17 @@ class Session:
                     self.st["filaments"] += [dict(self.st["filaments"][-1]) for _ in range(len(fs) - n)]
                     n = len(fs)
                 pal, faded = self.palette_colours(), {n + 1 + i for i, x in enumerate(self.mix_rows()) if len(x) > 2}
-                opts = {int(i): opt for i, opt in r["map"].items()}
+                opts = {self._int(i, "a filament in map"): opt for i, opt in r["map"].items()}
+                heads = [x for i, opt in opts.items() for x in self._heads(i, opt)]
                 changed = self._put_spools(fs)  # fewer than the project has: its other slots stay as they are
                 also = [v for *_, v in self._filament_settings(self.st["objects"], project=True)]
                 for i in {*also} - {*opts}:  # e.g. a filament that only prints the supports
                     if i <= len(pal):
                         opts[i] = self._options(pal, (), i, fs)[0]
                 self._put_mixes([])
-                for opt in opts.values():
-                    for x in [opt["ext"]] if opt["kind"] == "phys" else opt_recipe(opt)[0]:
-                        if self._filament(x, mixes=False) <= len(fs) and fs[x - 1].get("loaded") is False:
-                            raise ValueError(f"filament {x} is not loaded in the printer")
+                for x in heads:
+                    if self._filament(x, mixes=False) <= len(fs) and fs[int(x) - 1].get("loaded") is False:
+                        raise ValueError(f"filament {x} is not loaded in the printer")
                 new = {i: self._option_id(opt) for i, opt in opts.items()}
                 self._remap(self.st["objects"], lambda e: new.get(e, e if e <= old else 1))
                 flat = [str(i) for i in faded & {*new} if not opts[i].get("gradient")]
@@ -2181,7 +2223,7 @@ class Session:
                     if o["plate"] != was:
                         self._ride(hosts)
                     self.st["plates"] = self.nplates()
-                if r.get("drop"):
+                if flag(r, "drop"):
                     self.drop(o)  # lay on face: the face goes onto the bed
             elif k == "drop":  # back onto the bed after a Z lift / sink
                 self.drop(self.obj(r["id"]))
@@ -2196,7 +2238,10 @@ class Session:
                 self._put_obj_settings(self.obj(r["id"])["cfg"], {"settings": r["settings"]})
             elif k == "add_primitive":  # new object: box / cylinder / sphere
                 gid = "p" + uuid.uuid4().hex[:8]
-                self._put_geo(gid, threemf.primitive(r.get("shape", "box"), r.get("size", [20, 20, 20]), r.get("name")))
+                self._put_geo(
+                    gid,
+                    threemf.primitive(r.get("shape", "box"), self._size(r.get("size", [20, 20, 20])), r.get("name")),
+                )
                 o = self._new_obj(
                     gid,
                     self.geos[gid]["name"],
@@ -2204,12 +2249,12 @@ class Session:
                     [self._filament(r.get("ext", 1))],
                     {},
                 )
-                o["plate"] = self._plate(r.get("plate") or 1, new=True)
+                o["plate"] = self._plate(r.get("plate"), new=True, default=1)
                 b, (x, y) = self.st["bed"], (r.get("x"), r.get("y"))
                 self.translate(
                     o,
-                    (b["x0"] + b["x1"]) / 2 if x is None else float(x),
-                    (b["y0"] + b["y1"]) / 2 if y is None else float(y),
+                    (b["x0"] + b["x1"]) / 2 if x is None else self._num(x, "x"),
+                    (b["y0"] + b["y1"]) / 2 if y is None else self._num(y, "y"),
                 )
                 full = self.place_free(o) if x is None and y is None else None
                 msg = f"added {o['id']}" + (f"; {full}" if full else "")
@@ -2225,13 +2270,11 @@ class Session:
                 o = self.obj(r["id"])
                 kind = kinds[r.get("kind", "modifier")]
                 q = self.bbox(o)
-                size = r.get("size") or [
-                    round((q[1] - q[0]) * 0.6, 1),
-                    round((q[3] - q[2]) * 0.6, 1),
-                    round((q[5] - q[4]) * 0.5, 1),
-                ]
-                cx, cy = r.get("x", (q[0] + q[1]) / 2), r.get("y", (q[2] + q[3]) / 2)
-                z0 = r.get("z", q[4] if kind == "normal_part" else (q[4] + q[5]) / 2 - size[2] / 2)
+                auto = [round((q[2 * j + 1] - q[2 * j]) * f, 1) or 0.1 for j, f in enumerate((0.6, 0.6, 0.5))]
+                size = self._size(r.get("size") or auto)
+                at = [(q[0] + q[1]) / 2, (q[2] + q[3]) / 2]
+                at.append(q[4] if kind == "normal_part" else (q[4] + q[5]) / 2 - size[2] / 2)
+                cx, cy, z0 = (v if r.get(a) is None else self._num(r[a], a) for a, v in zip("xyz", at))
                 prim = threemf.primitive(r.get("shape", "box"), size)["parts"][0]
                 prim["verts"] = self.to_local(o, [(x + cx, y + cy, z + z0) for x, y, z in prim["verts"]])
                 label = {
@@ -2357,7 +2400,7 @@ class Session:
                 solid = [i for i, p in enumerate(g["parts"]) if p.get("type", "normal_part") == "normal_part"]
                 parts = [self.part_index(o, r["part"])] if r.get("part") is not None else solid
                 # adaptive like Orca: geometry stays, border triangles get split trees down to `detail` mm (default 0.5)
-                detail = float(r.get("detail") or r.get("refine") or 0.5)
+                detail = self._num(r.get("detail") or r.get("refine") or 0.5, "detail")
                 n, there = self._tree_paint(o, parts, self._region(o, r), st, detail)
                 if not there:
                     raise ValueError(
@@ -2378,19 +2421,20 @@ class Session:
                     "" if passes else " (already fine enough or over budget)"
                 )
             elif k == "rotate":
-                self.rotate(self.obj(r["id"]), float(r["deg"]))
+                self.rotate(self.obj(r["id"]), self._num(r["deg"], "deg"))
             elif k == "dup":
-                src, n, full = self.obj(r["id"]), self._int(r.get("count") or 1, "count"), None
+                src, n, full = self.obj(r["id"]), self._int(1 if r.get("count") is None else r["count"], "count"), None
+                arrange = flag(r, "arrange", True)
                 if not 1 <= n <= 100:
                     raise ValueError(f"1 to 100 copies at a time, not {n}")
                 q = self.bbox(src)
                 for i in range(n):
                     o = self._copy(src, src["gid"], src["name"], src["ext"], self.pcfg(src))
-                    if not r.get("arrange", True) and not full:  # beside the original, as near as there is room
+                    if not arrange and not full:  # beside the original, as near as there is room
                         full = self.place_free(o, ((q[0] + q[1]) / 2, (q[2] + q[3]) / 2))
                     if full:
                         self.translate(o, (i + 1) * (q[1] - q[0] + self.gap()))
-                if r.get("arrange", True):
+                if arrange:
                     self.arrange(src["plate"])
                 msg = full
             elif k == "del":
@@ -2489,7 +2533,7 @@ class Session:
             elif k == "arrange":  # {plate?} one plate (spills to new plates) | {all: true} repack everything; {gap?} mm
                 if r.get("gap") is not None:
                     self.set_gap(r["gap"])
-                self.arrange(self._plate(r.get("plate") or 1), bool(r.get("all")))
+                self.arrange(self._plate(r.get("plate"), default=1), flag(r, "all"))
                 msg = f"arranged on {self.nplates()} plate(s)" if self.st["objects"] else "nothing to arrange"
             elif k == "set_plate":  # move an object to another plate (plates+1 = new plate)
                 o = self.obj(r["id"])
@@ -2515,7 +2559,15 @@ class Session:
                 self._renumber_wipe([q for q in range(1, n_ + 1) if q != p])
                 msg = f"plate {p} deleted" + (f" with {len(gone)} objects" if gone else "")
             elif k == "set_wipe":
-                self._set_wipe_xy(self._plate(r.get("plate") or 1), float(r["x"]), float(r["y"]))
+                p, b, x, y = self._plate(r.get("plate"), default=1), self.st["bed"], *(self._num(r[a], a) for a in "xy")
+                f = self.tower(p) or self.st["wipe"]["fp"]
+                x0, x1 = math.ceil(b["x0"] - f[0]), math.floor(b["x1"] - f[1])
+                y0, y1 = math.ceil(b["y0"] - f[2]), math.floor(b["y1"] - f[3])
+                if not (x0 <= x <= x1 and y0 <= y <= y1):
+                    raise ValueError(
+                        f"the prime tower would stand off the bed: on plate {p} x can be {x0} to {x1}, y {y0} to {y1}"
+                    )
+                self._set_wipe_xy(p, x, y)
             elif k == "set_global":  # value None = back to the project value (the profile stays, shown as modified)
                 base, ov = self.st["settings"], self.st["overrides"]
                 new = check_settings(r["settings"], threemf.SETTINGS, base | ov, "a print setting (see find_settings)")
@@ -2524,10 +2576,9 @@ class Session:
                 msg = self.dedupe_mixes()
             elif k == "mix_add":  # {a, b, pct} or {ids:[..], weights:[..]} (2-4 physical filaments)
                 n = len(self.st["filaments"])
-                ids = r.get("ids") or [r["a"], r["b"]]
-                ws = r.get("weights") or [100 - int(r.get("pct", 50)), int(r.get("pct", 50))]
-                ids = [int(x) for x in ids]
-                ws = [int(x) for x in ws]
+                pct = self._int(r.get("pct", 50), "the share of b")
+                ids = [self._int(x, "a filament of the mix") for x in r.get("ids") or [r["a"], r["b"]]]
+                ws = [self._int(x, "a weight") for x in r.get("weights") or [100 - pct, pct]]
                 if (
                     len(set(ids)) != len(ids)
                     or not 2 <= len(ids) <= 4
@@ -2538,9 +2589,16 @@ class Session:
                     raise ValueError("a mix needs 2-4 different physical filaments with positive weights")
                 asked = colormix.norm(ids, ws)
                 if r.get("gradient"):  # [A% at bottom, A% at top]; A = ids[0]
-                    gs, ge = (int(x) for x in r["gradient"])
-                    if len(ids) != 2 or not (1 <= gs <= 99 and 1 <= ge <= 99) or abs(gs - ge) < 5:
-                        raise ValueError("a gradient needs 2 filaments and start/end A% in 1-99, at least 5 apart")
+                    gs, *ge = (self._int(x, "a gradient's share") for x in r["gradient"])
+                    if (
+                        len(ids) != 2
+                        or len(ge) != 1
+                        or not 1 <= gs <= 99
+                        or not 1 <= ge[0] <= 99
+                        or abs(gs - ge[0]) < 5
+                    ):
+                        raise ValueError("a gradient needs 2 filaments and [start, end] A% in 1-99, at least 5 apart")
+                    ge = ge[0]
                     asked = ((ids[0], ids[1]), (gs, 100 - gs), (gs, ge))
                 rec, note = self._as_printed(asked), ""
                 if rec != asked:
@@ -2615,12 +2673,14 @@ class Session:
         for o in st["objects"]:
             q = self.bbox(o)
             rot, scale = self.decompose(o)
-            axes = [round(v * 100, 1) for v in scale]
+            axes, rot = [round(v * 100, 1) for v in scale], [round(v, 1) or 0 for v in rot]
             objs.append(
                 {
                     "id": o["id"],
                     "name": o["name"],
                     "plate": o.get("plate", 1),
+                    **({"role": o["role"].replace("_part", "")} if o.get("role") else {}),  # not printed itself
+                    **({"locked_by": st["locks"][o["id"]]["by"]} if o["id"] in st["locks"] else {}),
                     "parts": [
                         {
                             "index": i,
@@ -2633,7 +2693,8 @@ class Session:
                     ],
                     "center_xy": [round((q[0] + q[1]) / 2, 1), round((q[2] + q[3]) / 2, 1)],
                     "size_xyz": [round(q[1] - q[0], 1), round(q[3] - q[2], 1), round(q[5] - q[4], 1)],
-                    "rotation_deg": round(rot[2], 1),
+                    "z_bottom": round(q[4], 1) or 0,
+                    "rotation_deg": rot if rot[0] or rot[1] else rot[2],  # about Z, or [x, y, z], as transform takes it
                     "scale_pct": axes[0] if len(set(axes)) == 1 else axes,  # per axis; negative = mirrored
                     "overrides": o["cfg"],
                 }
@@ -2644,7 +2705,7 @@ class Session:
                 {"index": i, "filament": n + 1 + i, "components": list(ids), "weights": list(ws), "colour": c}
                 | ({"gradient": list(g[0])} if g else {})
             )
-        w = st["wipe"]
+        w, (profile, modified) = st["wipe"], self.profile_status()
         return {
             "project": st["name"] or "(unsaved)",
             "bed": st["bed"],
@@ -2663,8 +2724,10 @@ class Session:
                 "needed": w["need"],  # per plate, like the two lists around it
                 "footprints": [f and [round(v, 1) for v in f] for f in w["fps"]],
             },
+            "profile": profile or self.cfg.get("print_settings_id"),
+            "profile_modified": modified,
+            "my_changes": self.my_changes(),
             "global_overrides": st["overrides"],
-            "process": self.cfg.get("print_settings_id"),
             "last_slice": st["result"],
         }
 
@@ -2722,6 +2785,20 @@ class Session:
                 mid = colormix.recipe_colour(phys, xy, (s + e, 200 - s - e))
                 out.insert(0, colormix.option(xy, (s, 100 - s), mid, round(d, 1)) | {"gradient": [s, e]})
         return out
+
+    @staticmethod
+    def _heads(i, o):
+        """the filaments that option o for filament i of a colour map prints with"""
+        try:
+            ids, ws, *g = ([o["ext"]], [1]) if o["kind"] == "phys" else opt_recipe(o)
+            if len({*ids}) < len(ids) or min(ws) <= 0 or not all(1 <= x <= 99 for p in g for x in p):
+                raise ValueError
+            return ids
+        except (LookupError, TypeError, ValueError, AttributeError):
+            raise ValueError(
+                f"filament {i} can't be mapped to {o!r}: give an option of the colour plan, "
+                "{kind: 'phys', ext} or {kind: 'mix', a, b, pct}"
+            ) from None
 
     def _option_id(self, o):
         """filament number of an option; a mix that isn't there yet is added"""

@@ -48,6 +48,11 @@ STAGES = [
 ]  # substrings of Orca's --debug 3 log
 for d in (JOBS, JOBS / ".home", JOBS / ".dd", ART):
     d.mkdir(parents=True, exist_ok=True)
+if __name__ == "__main__":  # before anything else: when the port is taken, another server uses this data folder
+    try:
+        HTTPD = ThreadingHTTPServer(("0.0.0.0", config.PORT), None)  # requests wait until the session is loaded
+    except OSError as e:
+        sys.exit(f"u1web can't listen on port {config.PORT}: {e}")
 S = sessmod.Session(JOBS, ART)
 
 
@@ -162,6 +167,11 @@ def prune_jobs():
             shutil.rmtree(m.parent, ignore_errors=True)
 
 
+def gcode_name(p):
+    """each plate is its own file"""
+    return (S.st["name"] or "project") + (f"_plate{p}" if S.nplates() > 1 else "")
+
+
 def slice_plate(p):
     """one plate -> its own 3MF, CLI run, G-code (+ thumbnails); returns the plate result"""
     job = uuid.uuid4().hex[:12]
@@ -171,8 +181,7 @@ def slice_plate(p):
     with S.lock:
         (d / "in.3mf").write_bytes(S.build(plate=p))
         fades = S.flat_fades(p)
-        n = S.nplates()
-        (d / "name.txt").write_text((S.st["name"] or "project") + (f"_plate{p}" if n > 1 else ""))
+        (d / "name.txt").write_text(gcode_name(p))
     cj = config.in_container
     cmd = config.orca_command(
         [
@@ -705,11 +714,12 @@ class H(BaseHTTPRequestHandler):
         if u.path == "/api/printer/send":  # last sliced G-code -> printer; start only on explicit request
             res = S.st.get("result") or {}
             pls = res.get("plates") or ([dict(res, plate=1)] if res.get("ok") else [])
-            want = int(r.get("plate") or (pls[0]["plate"] if pls else 1))
+            start, overwrite, stale_ok = (sessmod.flag(r, k) for k in ("start", "overwrite", "stale_ok"))
+            want = S._int(r["plate"], "plate") if r.get("plate") is not None else pls[0]["plate"] if pls else 1
             pr_ = next((x for x in pls if x.get("plate") == want), None)
             if not pr_ or not pr_.get("ok"):
-                raise ValueError("slice first" if not pls else f"plate {r.get('plate')} has no G-code")
-            if res.get("stale") and not r.get("stale_ok"):
+                raise ValueError("slice first" if not pls else f"plate {want} has no G-code")
+            if res.get("stale") and not stale_ok:
                 return self._json(
                     {
                         "stale": True,
@@ -719,13 +729,11 @@ class H(BaseHTTPRequestHandler):
             g = job_file(pr_)
             if not g.is_file():
                 raise ValueError("the G-code is no longer on the server: slice again")
-            name = (
-                re.sub(r"[^\w.() -]+", "_", (r.get("name") or S.st["name"] or "u1web").strip()).strip(" .") or "u1web"
-            )
+            name = re.sub(r"[^\w.() -]+", "_", (r.get("name") or gcode_name(want)).strip()).strip(" .") or "u1web"
             name = name if name.lower().endswith(".gcode") else name + ".gcode"
-            if not r.get("overwrite") and printer.exists(name):
+            if not overwrite and printer.exists(name):
                 return self._json({"exists": True, "file": name})
-            return self._json(printer.upload(g, name, start=bool(r.get("start"))))
+            return self._json(printer.upload(g, name, start=start))
         if u.path == "/api/profiles/save":
             return self._json(S.profile_save(r.get("kind", "global"), r.get("name"), r.get("id"), r.get("part")))
         if u.path == "/api/filaments/save":
@@ -744,9 +752,9 @@ class H(BaseHTTPRequestHandler):
             stop_slice()
             return self._json({"ok": True})
         if u.path == "/api/slice":
-            return self._json(do_slice(None if r.get("plate") is None else int(r["plate"])))
+            return self._json(do_slice(None if r.get("plate") is None else S._int(r["plate"], "plate")))
         if u.path == "/api/save":
-            return self._json(S.save(r.get("name"), bool(r.get("overwrite"))))
+            return self._json(S.save(r.get("name"), sessmod.flag(r, "overwrite")))
         self._json({"error": "not found"}, 404)
 
     def log_message(self, *a):
@@ -766,4 +774,5 @@ if __name__ == "__main__":
     signal.signal(signal.SIGINT, shutdown)
     kill_orca()  # left over from a server that crashed or was killed while slicing
     print(f"u1web {config.VERSION} on http://0.0.0.0:{config.PORT}  data={JOBS}  models={ART}", file=sys.stderr)
-    ThreadingHTTPServer(("0.0.0.0", config.PORT), H).serve_forever()
+    HTTPD.RequestHandlerClass = H
+    HTTPD.serve_forever()
