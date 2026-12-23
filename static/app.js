@@ -1737,7 +1737,7 @@ function filTab() {
     el(
       'small',
       'mut',
-      'Tap a filament to pick its colour, Orca preset (PLA, PETG, TPU…) or temperatures. Map colours to the printer… takes over the loaded spools with their presets.'
+      'Tap a filament to pick its colour, Orca preset (PLA, PETG, TPU…) or temperatures. “Map colours to the printer” above takes over the loaded spools with their presets.'
     )
   );
   F.append(c1);
@@ -3175,12 +3175,17 @@ async function pvLoad(job) {
   grp.add(mesh);
   return {meta, tool, typ, ends, colA, geo, mat, grp};
 }
-const pvJobs = (r) => (r.plates || [{...r, plate: 1}]).filter((x) => x.ok); // the plates that have layers
+// the plates that have layers
+const pvJobs = (r) => {
+  const l = (r.plates || []).filter((x) => x.ok);
+  return l.length ? l : [{job: r.job, plate: 1}];
+};
 const pvKey = (r) =>
   pvJobs(r)
     .map((x) => `${x.plate}:${x.job}`)
     .join();
 let pvWant = null; // key of the layers that are shown or being loaded
+const LOADING = 'Loading preview…';
 // r = slice result: every sliced plate is shown at its own place on the bed
 async function openPreview(r) {
   closePaint();
@@ -3188,7 +3193,7 @@ async function openPreview(r) {
     key = pvKey(r);
   if (pvWant === key) return;
   pvWant = key;
-  toast('Loading preview…');
+  toast(LOADING);
   let parts;
   try {
     parts = await busy(Promise.all(jobs.map((j) => pvLoad(j.job))));
@@ -3227,7 +3232,7 @@ async function openPreview(r) {
   refresh();
   pvColour('tool');
   pvLayer();
-  $('toast').hidden = true;
+  if ($('toast').textContent === LOADING) $('toast').hidden = true;
 }
 function pvColour(mode) {
   const col = new T.Color(),
@@ -3854,6 +3859,15 @@ function showResult(d) {
     R.append(el('div', '', d.error));
     return;
   }
+  if (d.stale) {
+    const w = el('div', 'stalebar');
+    w.append(el('span', '', '⟳ The plate changed since this slice — slice again'));
+    const b = el('button', 'btn2', slicing() ? 'Abort slicing' : 'Slice again');
+    b.id = 'sliceAgain';
+    b.onclick = () => $('slice').click(); // while slicing the main button aborts
+    w.append(b);
+    R.append(w);
+  }
   if (d.merged?.length) R.append(el('div', 'warn', '⚠ ' + mergedNote(d)));
   const multi = S.plates > 1;
   if (left.length)
@@ -3866,15 +3880,6 @@ function showResult(d) {
         `${pls.length - bad.length} plates · ${d.time} · ${d.grams} g total — each plate is its own G-code, print them one after another`
       )
     );
-  if (d.stale) {
-    const w = el('div', 'stalebar');
-    w.append(el('span', '', '⟳ The plate changed since this slice — slice again'));
-    const b = el('button', 'btn2', slicing() ? 'Abort slicing' : 'Slice again');
-    b.id = 'sliceAgain';
-    b.onclick = () => $('slice').click(); // while slicing the main button aborts
-    w.append(b);
-    R.append(w);
-  }
   for (const p of pls) plateResult(R, p, multi);
   if (d.warning) {
     const w = el('div', 'warn');

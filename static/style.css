@@ -1277,6 +1277,11 @@ body.paint #rail,
 body.paint #views {
   display: none;
 }
+/* they sit on top of the sheet: over the full one they would cover the top bar */
+#sheet[data-state='full'] ~ #prevbar,
+#sheet[data-state='full'] ~ #paintbar {
+  display: none;
+}
 @media (min-width: 900px) and (min-height: 560px) and (pointer: fine) {
   #paintbar {
     left: 84px;
