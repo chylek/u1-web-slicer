@@ -2871,17 +2871,14 @@ class Session:
                 geos[gid] = dict(g, parts=parts)
                 bo.update(gid=gid, ext=ext, pcfg=pc)
             if not rest and (of := self._features(o)):
-                same = lambda p, e: (
-                    p.get("type", "normal_part") == "normal_part"
-                    or (
-                        p["type"] == "modifier_part" and e == bo["ext"][0]  # one that changes other settings only
-                    )
-                )
-                parts = geos[bo["gid"]]["parts"]
-                bo["pcfg"] = [{**of, **c} if same(p, e) else c for p, e, c in zip(parts, bo["ext"], bo["pcfg"])]
-            if (
-                grads and not rest
-            ):  # Orca only fades a gradient mix where it is *painted*: paint a part that simply uses one
+                # also into a modifier with the object's own filament: it is there for other settings, not for a colour
+                own = {"normal_part": {*bo["ext"]}, "modifier_part": {bo["ext"][0]}}
+                has = [
+                    e in own.get(p.get("type", "normal_part"), ()) for p, e in zip(geos[bo["gid"]]["parts"], bo["ext"])
+                ]
+                bo["pcfg"] = [{**of, **c} if h else c for h, c in zip(has, bo["pcfg"])]
+            # Orca only fades a gradient mix where it is *painted*: paint a part that simply uses one
+            if grads and not rest:
                 g = geos[bo["gid"]]
                 parts = [dict(p) for p in g["parts"]]
                 for p, e in zip(parts, bo["ext"]):

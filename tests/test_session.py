@@ -685,9 +685,8 @@ def test_gradient_part_is_painted_at_build(new_session):
     s.op({"op": "set_ext", "id": "o1", "ext": 5})
     code = f'paint_color="{threemf.paint_code(5)}"'
     model = lambda data: zipfile.ZipFile(io.BytesIO(data)).read("3D/3dmodel.model").decode()
-    assert model(s.build(plate=1)).count(code) == 12 and "paint_color" not in model(
-        s.build()
-    )  # not in the project file
+    assert model(s.build(plate=1)).count(code) == 12
+    assert "paint_color" not in model(s.build())  # not in the project file
     old = s._merged  # what was saved so before 0.6 gets rid of it again
     s._merged = lambda olist, rest: old(olist)
     assert model(s.build()).count(code) == 12 and threemf.parse(s.build())[1]["g2"]["parts"][0]["paint"] is None
@@ -709,11 +708,9 @@ def test_gradient_squeezed_into_printable_swing(new_session):
     s = new_session()
     s.op({"op": "mix_add", "a": 1, "b": 3, "gradient": [90, 10]})
     s.op({"op": "set_global", "settings": {"layer_height": "0.1"}})
-    assert s._mix_printable([])[0].endswith("r1/0.5800/0.4200"), s._mix_printable([])[
-        0
-    ]  # 0.04-0.06 mm sublayers: 60..40 %
+    assert s._mix_printable([])[0].endswith("r1/0.5800/0.4200")  # 0.04-0.06 mm sublayers: 60..40 %
     s.op({"op": "set_global", "settings": {"layer_height": "0.2"}})
-    assert s._mix_printable([])[0].endswith("r1/0.7400/0.2600"), s._mix_printable([])[0]  # 80..20 %
+    assert s._mix_printable([])[0].endswith("r1/0.7400/0.2600")  # 80..20 %
     assert s.st["mix"].endswith("r1/0.9000/0.1000")  # the project keeps what the user asked for
 
 
