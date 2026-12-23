@@ -133,6 +133,11 @@ button:disabled {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+@media (max-width: 480px) {
+  #projName {
+    display: none; /* no room for more than a letter; the sheet shows the name */
+  }
+}
 .ibtn {
   width: 44px;
   height: 44px;
@@ -147,11 +152,18 @@ button:disabled {
   top: calc(74px + env(safe-area-inset-top, 0px));
   left: 10px;
   border-radius: var(--r);
+  /* top to bottom, then the next column where the sheet leaves too little height (--free = its top edge, set in resize).
+     A plain column-wrap box does not grow with its columns, a vertical writing mode does */
   display: flex;
-  flex-direction: column;
+  flex-wrap: wrap;
+  writing-mode: vertical-lr;
+  max-height: max(140px, calc(var(--free, 100vh) - 84px - env(safe-area-inset-top, 0px)));
   gap: 2px;
   padding: 4px;
   z-index: 4;
+}
+#rail > * {
+  writing-mode: horizontal-tb;
 }
 #rail .ibtn {
   height: 40px;
@@ -1280,7 +1292,11 @@ body.paint #views {
   #head {
     padding-top: 14px;
   }
-  #views {
+  #rail {
+    max-height: none;
+  }
+  #views,
+  body > #pip {
     right: 404px;
   }
   .mbox {
@@ -1445,7 +1461,7 @@ img.cam {
   width: 170px;
   padding: 6px;
   border-radius: 14px;
-  z-index: 5;
+  z-index: 4; /* below the sheet, which holds Slice and Print */
   cursor: pointer;
 }
 #pip .mon {
@@ -1522,6 +1538,12 @@ img.cam {
   border-color: var(--accent, #ff7a33);
 }
 
+/* a key the project does not have: older Orca */
+.frm.unset .meta::after {
+  content: "not set: Orca's default";
+  font-size: 10.5px;
+  color: var(--mut);
+}
 .frm.chg .lt .lt::before,
 .frm.chg > .lab > .lt::before {
   content: '●';

@@ -230,7 +230,7 @@ tc.addEventListener('mouseUp', async () => {
   const r = await op({op: 'move', id: o.id, m: getM(o.group), plate: o.plate});
   pv0 = null;
   if (r?.msg) toast(r.msg);
-  if (S) apply(S);
+  if (S) apply();
 });
 function gizmo() {
   // show on the selected object unless painting / previewing
@@ -286,7 +286,8 @@ function resize() {
   const w = innerWidth,
     h = innerHeight,
     sheet = $('sheet').getBoundingClientRect();
-  renderer.setSize(w, h, false);
+  renderer.setSize(w, h, false); // clears the canvas
+  if (PV) PV.dirty = true;
   persp.aspect = w / h;
   persp.updateProjectionMatrix();
   if (cam === ortho)
@@ -296,6 +297,7 @@ function resize() {
       top: orthoH / 2,
       bottom: -orthoH / 2,
     });
+  $('rail').style.setProperty('--free', sheet.top + 'px'); // it wraps into more columns above the sheet
   // keep the model centred in the free area above the bottom sheet (phones) / left of the side panel (desktop)
   const wide = WIDE.matches,
     dy = wide ? 0 : (h - sheet.top) / 2 - 30,
@@ -312,26 +314,31 @@ resize();
   for (const bp of bedPlates) {
     // looking from below (or overhang view): the bed plates become see-through
     const see = overhangs || cam.position.z < 0;
-    if (bp.material.transparent !== see)
+    if (bp.material.transparent !== see) {
       Object.assign(bp.material, {transparent: see, opacity: see ? 0.25 : 1, needsUpdate: true});
+      if (PV) PV.dirty = true;
+    }
   }
-  // the layer preview can be millions of beads: redraw it only when the view, layer or colours change (phone battery)
-  const key = PV && cam.matrixWorld.elements.join() + cam.projectionMatrix.elements.join();
-  if (!PV || PV.dirty || key !== PV.key) renderer.render(scene, cam);
-  if (PV) Object.assign(PV, {dirty: false, key});
+  // the layer preview can be millions of beads: redraw it only when the view, layer or colours change (phone battery).
+  // OrbitControls jitters the last digits of an idle camera, so compare with a tolerance
+  const m = PV && [...cam.matrixWorld.elements, ...cam.projectionMatrix.elements];
+  if (!PV || PV.dirty || !PV.m || m.some((v, i) => Math.abs(v - PV.m[i]) > 1e-6)) {
+    renderer.render(scene, cam);
+    if (PV) Object.assign(PV, {dirty: false, m});
+  }
   requestAnimationFrame(loop);
 })();
+document.addEventListener('visibilitychange', () => PV && (PV.dirty = true)); // the picture can get lost in the background
 
 // ---------- colours, mixes
 const nPhys = () => S.filaments.length;
 const hex2 = (c) => [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16));
 let MIXER = null;
-fetch('mixer.json')
-  .then((r) => r.json())
-  .then((m) => {
-    MIXER = m;
-    if (S) refresh();
-  });
+req('mixer.json').then((m) => {
+  if (m.error) return;
+  MIXER = m;
+  if (S) refresh();
+});
 function blend(a, b, pct) {
   // FilamentMixer pigment blend (Snapmaker Orca's model); RGB average until the coefficients load
   const x = [...hex2(a), ...hex2(b), pct / 100];
@@ -464,16 +471,26 @@ function summary() {
   $('sumSub').textContent =
     `${objs.length} objects · ${p} parts · ${nPhys()} filaments${mix.length ? ` + ${mix.length} mix` : ''}`;
 }
-function modal(title, body) {
+// foot = buttons under the scrolling body; partOf = id of the object whose part numbers the dialog refers to
+let modalPart = null;
+function modal(title, body, foot = [], partOf = null) {
   $('mtitle').textContent = title;
-  $('mbody').innerHTML = '';
-  $('mbody').append(body);
+  $('mbody').replaceChildren(body);
+  $('mfoot').replaceChildren(...foot);
+  $('mfoot').hidden = !foot.length;
   $('modal').hidden = false;
+  modalPart = partOf;
 }
-const closeModal = () => ($('modal').hidden = true);
+const closeModal = () => {
+  $('modal').hidden = true;
+  $('mbody').replaceChildren(); // stops the monitor's timers, forgets the dialog
+  $('mfoot').replaceChildren();
+};
 $('mclose').onclick = closeModal;
+let pressed = null; // a click whose press began inside the box (selecting text) ends on the backdrop, but must not close
+$('modal').onpointerdown = (e) => (pressed = e.target);
 $('modal').onclick = (e) => {
-  if (e.target === $('modal')) closeModal();
+  if (e.target === $('modal') && pressed === e.target) closeModal();
 };
 
 // sheet: tap / drag the handle between peek, half, full
@@ -529,7 +546,7 @@ function geoFor(gid) {
           geo.computeVertexNormals();
           meshCache.set(p.key, geo);
         }
-        return {geo, paint: p.paint, type: p.type || 'normal_part'};
+        return {geo, key: p.key, paint: p.paint, type: p.type || 'normal_part'};
       })
     )
     .catch((e) => {
@@ -537,6 +554,19 @@ function geoFor(gid) {
       throw e;
     })); // never cache a failure
 }
+// drop what no object uses any more: every opened project brings new geometry
+function pruneGeo() {
+  const gids = new Set(objs.map((o) => o.gid)),
+    keys = new Set(objs.flatMap((o) => o.parts.map((p) => p.key)));
+  for (const g of Object.keys(geoCache)) if (!gids.has(g)) delete geoCache[g];
+  for (const k of meshCache.keys()) if (!keys.has(k)) meshCache.delete(k);
+}
+const free = (group) =>
+  group.traverse((m) => {
+    m.geometry?.dispose();
+    m.material?.map?.dispose();
+    m.material?.dispose();
+  });
 function material() {
   return new T.MeshStandardMaterial({roughness: 0.55, metalness: 0.02, side: T.DoubleSide});
 }
@@ -544,7 +574,7 @@ function makeObj(o, parts) {
   const g = new T.Group();
   root.add(g);
   const ob = {id: o.id, gid: o.gid, group: g, parts: []};
-  parts.forEach(({geo, paint: pp, type}) => {
+  parts.forEach(({geo, key, paint: pp, type}) => {
     const own = new T.BufferGeometry();
     own.setAttribute('position', geo.getAttribute('position'));
     own.setAttribute('normal', geo.getAttribute('normal'));
@@ -557,7 +587,7 @@ function makeObj(o, parts) {
     mesh.userData.obj = ob;
     if (type !== 'normal_part') mesh.renderOrder = 2;
     g.add(mesh);
-    const part = {mesh, paint, type};
+    const part = {mesh, key, paint, type};
     ob.parts.push(part);
     setLeaves(part, pp);
   });
@@ -565,19 +595,21 @@ function makeObj(o, parts) {
 }
 const byId = (id) => objs.find((o) => o.id === id);
 
-let loading = 0;
-async function apply(st) {
-  const seq = ++loading;
+let loading = 0,
+  latest = null, // the newest state received; S is the one on the screen (geometry may still be loading)
+  shown = -1; // its rev
+// no argument = draw the newest state again, e.g. after a drag that was not accepted
+async function apply(st = latest) {
+  latest = st;
+  const seq = ++loading,
+    geos = new Map();
   // only objects that are new or whose mesh (shape) changed need geometry; paint-only changes fetch colours
   try {
     await busy(
       Promise.all(
         st.objects
-          .filter((so) => {
-            const o = byId(so.id);
-            return !o || o.shape !== so.shape;
-          })
-          .map((so) => geoFor(so.gid))
+          .filter((so) => byId(so.id)?.shape !== so.shape || !byId(so.id))
+          .map(async (so) => geos.set(so.id, await geoFor(so.gid)))
       )
     );
   } catch (e) {
@@ -586,22 +618,33 @@ async function apply(st) {
     return;
   }
   if (seq !== loading) return; // a newer state arrived meanwhile
+  const at = S && plateOffset(curPlate);
   S = st;
   mix = parseMix(st.mix || '');
   projName = st.name || '';
   $('projName').textContent = projName || 'New project';
-  const firstPlates = !plateGroups.length;
-  if (buildPlates(st) && firstPlates) view('iso');
+  buildPlates(st);
+  if (!at?.equals(plateOffset(curPlate))) view(lastView); // first state, or the current plate is gone or elsewhere now
   // reconcile objects
   const want = new Map(st.objects.map((o) => [o.id, o]));
   for (const o of objs.filter((o) => !want.has(o.id) || want.get(o.id).shape !== o.shape)) {
+    // volumes added or removed: a volume picked by its number would now be another one
+    if (want.get(o.id)?.parts.length !== o.parts.length) {
+      if (selPart?.id === o.id) selPart = null;
+      if (modalPart === o.id && !$('modal').hidden) {
+        closeModal();
+        toast(`The parts of ${o.name} have changed`, true);
+      }
+    }
     o.group.removeFromParent();
+    free(o.group);
     objs.splice(objs.indexOf(o), 1);
   }
   for (const so of st.objects) {
     let o = byId(so.id);
     if (!o) {
-      o = makeObj(so, await geoFor(so.gid));
+      o = makeObj(so, geos.get(so.id));
+      o.group.visible = !PV;
       o.shape = so.shape;
       o.gid = so.gid;
       objs.push(o);
@@ -640,14 +683,13 @@ async function apply(st) {
   wipeMeshes.forEach(
     (w, i) => (w.visible = (st.wipe.need?.[i] ?? st.wipe.enabled) && !PV && objs.some((o) => o.plate === i + 1))
   );
-  if (wipeMeshes.length && !drag?.wipe) showWipe();
   $('slice').disabled = $('save').disabled = false;
-  setSlicing(!!st.slicing);
+  showSlicing();
   $('undo').disabled = !st.can_undo;
   $('redo').disabled = !st.can_redo;
   globalSettings();
   refresh();
-  if (PROFS) profilesCard();
+  if (PROFS && st.profiles_rev === profsRev) profilesCard();
   else loadProfiles();
   // last slice result
   $('modeSeg').lastElementChild.disabled = !st.result?.ok;
@@ -658,6 +700,8 @@ async function apply(st) {
     $('slice').classList.remove('quiet', 'attn');
     if (PV) closePreview();
   }
+  pruneGeo();
+  shown = st.rev;
 }
 
 // ---------- plates: Orca's grid (~sqrt(n) columns, 1/5 gap); objects live in plate-local coordinates
@@ -692,11 +736,12 @@ function plateLabel(n) {
 }
 function buildPlates(st) {
   const key = (st.plates || 1) + JSON.stringify(st.bed) + (st.wipe.enabled ? 'w' : '');
-  if (key === plateKey) return false;
+  if (key === plateKey) return;
   plateKey = key;
   for (const g of plateGroups) {
     for (const o of objs) if (o.group.parent === g) root.add(o.group);
     root.remove(g);
+    free(g);
   }
   plateGroups = [];
   bedPlates = [];
@@ -726,7 +771,6 @@ function buildPlates(st) {
     plateGroups.push(g);
   }
   if (curPlate > plateGroups.length) curPlate = plateGroups.length;
-  return true;
 }
 function plateAt(world) {
   // plate whose bed contains this world point
@@ -741,6 +785,7 @@ function setPlate(p) {
   curPlate = p;
   view(lastView);
   objList();
+  showWipe();
 }
 
 function bedMesh(b) {
@@ -882,22 +927,38 @@ function setOrtho(on) {
 const ovhAngle = () => +(S?.overrides?.support_threshold_angle ?? S?.settings?.support_threshold_angle ?? 30) || 30;
 
 const wipeXY = (i) => S.wipe.pos?.[i] || [S.wipe.x, S.wipe.y];
+// server value -> field, unless the user is typing in it (its text differs from what was last put there)
+const put = (i, v) => {
+  if (document.activeElement !== i || i.value === (i.was ?? '')) i.value = i.was = String(v);
+};
 function showWipe(at) {
   // at = {i, x, y}: a tower being dragged; everything else comes from the scene
-  const f = S.wipe.fp;
   wipeMeshes.forEach((w, i) => {
-    const [x, y] = at?.i === i ? [at.x, at.y] : wipeXY(i);
+    const [x, y] = at?.i === i ? [at.x, at.y] : wipeXY(i),
+      f = S.wipe.fps?.[i] || S.wipe.fp;
     w.scale.set(f[1] - f[0], f[3] - f[2], 1);
     w.position.set(x + (f[0] + f[1]) / 2, y + (f[2] + f[3]) / 2, 20);
   });
   const [x, y] = at ? [at.x, at.y] : wipeXY(curPlate - 1);
-  $('wx').value = Math.round(x);
-  $('wy').value = Math.round(y);
+  put($('wx'), Math.round(x));
+  put($('wy'), Math.round(y));
 }
-$('wx').onchange = $('wy').onchange = () => op({op: 'set_wipe', x: +$('wx').value, y: +$('wy').value, plate: curPlate});
+let wipeOf = 1; // the plate a typed position is for: tapping another one ends the typing after the switch
+for (const id of ['wx', 'wy']) {
+  $(id).onfocus = () => (wipeOf = curPlate);
+  $(id).onchange = async (e) => {
+    const [x, y] = wipeXY(wipeOf - 1),
+      v = dec(e.target.value);
+    e.target.was = e.target.value; // sent: from now on the server's value counts
+    if (v !== '' && !isNaN(v)) await op({op: 'set_wipe', x, y, [id[1]]: +v, plate: wipeOf});
+    showWipe();
+  };
+}
 
 // ---------- panels
 function refresh() {
+  if (PV) PV.dirty = true;
+  if (!drag?.wipe) showWipe();
   recolour();
   objList();
   filTab();
@@ -909,12 +970,19 @@ function refresh() {
   }
   document.querySelector('[data-a=arr]').disabled = !objs.length;
 }
+// per-vertex colours of a geometry, created on first use
+function colAttr(g) {
+  if (!g.getAttribute('color'))
+    g.setAttribute('color', new T.BufferAttribute(new Float32Array(g.getAttribute('position').count * 3), 3));
+  return g.getAttribute('color');
+}
 function recolour() {
   const lim = -Math.cos((ovhAngle() * Math.PI) / 180),
     red = new T.Color('#ff3b30'),
     nm = new T.Matrix3(),
     nv = new T.Vector3(),
-    pv = new T.Vector3();
+    pv = new T.Vector3(),
+    ovh = overhangs && !PM; // painting needs the real colours
   for (const o of objs)
     for (const p of o.parts) {
       if (o.role) {
@@ -953,15 +1021,13 @@ function recolour() {
         p.mesh.material.opacity = dim ? 0.12 : picked ? (p === picked ? 0.95 : 0.2) : 0.38;
         continue;
       }
-      if (overhangs) {
+      if (ovh) {
         // faces pointing down steeper than the support threshold (and not lying on the bed) turn red
         const g = p.mesh.geometry,
           pos = g.getAttribute('position'),
           nrm = g.getAttribute('normal'),
           n = pos.count / 3;
-        if (!g.getAttribute('color'))
-          g.setAttribute('color', new T.BufferAttribute(new Float32Array(pos.count * 3), 3));
-        const c = g.getAttribute('color');
+        const c = colAttr(g);
         o.group.updateMatrixWorld(true);
         nm.getNormalMatrix(o.group.matrixWorld);
         const base = new T.Color('#f2f2f2'); // overhang view: neutral white body so red stays readable on red filaments
@@ -980,7 +1046,7 @@ function recolour() {
       } else if (p.paint) {
         // painted part: per-triangle colours, unpainted triangles take the part's filament
         p.mesh.material.color.set(0xffffff);
-        const c = p.mesh.geometry.getAttribute('color'),
+        const c = colAttr(p.mesh.geometry),
           cache = {},
           col = new T.Color();
         for (let t = 0; t < p.paint.length; t++) {
@@ -1002,9 +1068,7 @@ function recolour() {
           pv = new T.Vector3(),
           col = new T.Color(),
           cache = {};
-        if (!g.getAttribute('color'))
-          g.setAttribute('color', new T.BufferAttribute(new Float32Array(pos.count * 3), 3));
-        const c = g.getAttribute('color'),
+        const c = colAttr(g),
           dz = Math.max(1e-6, bb.max.z - bb.min.z);
         o.group.updateMatrixWorld(true);
         for (let i = 0; i < pos.count; i++) {
@@ -1031,11 +1095,11 @@ function recolour() {
         p.mesh.material.needsUpdate = true;
       }
       colourLeaves(p);
-      if (p.overlay) p.overlay.visible = !overhangs;
+      if (p.overlay) p.overlay.visible = !ovh;
     }
 }
 
-function chip(n, onPick, multi) {
+function chip(n, onPick, multi, partOf) {
   const c = el('button', 'chip', n || '–');
   if (n) {
     c.style.background = chipBg(n);
@@ -1049,11 +1113,11 @@ function chip(n, onPick, multi) {
   } else c.style.background = 'rgba(255,255,255,.08)';
   c.onclick = (e) => {
     e.stopPropagation();
-    pickFilament(n, onPick);
+    pickFilament(n, onPick, partOf);
   };
   return c;
 }
-function pickFilament(cur, onPick) {
+function pickFilament(cur, onPick, partOf) {
   const g = el('div', 'grid');
   for (let i = 1; i <= nPhys() + mix.length; i++) {
     const b = el('button', cur === i ? 'on' : '');
@@ -1067,7 +1131,7 @@ function pickFilament(cur, onPick) {
     };
     g.append(b);
   }
-  modal('Filament', g);
+  modal('Filament', g, [], partOf);
 }
 
 const open = new Set();
@@ -1110,8 +1174,11 @@ function objList() {
       dl.onclick = async (e) => {
         e.stopPropagation();
         if (on.length && !confirm(`Delete plate ${p} with ${on.length} object(s)?`)) return;
-        const r = await op({op: 'del_plate', plate: p});
-        if (r) toast(r.msg);
+        const cur = curPlate,
+          r = await op({op: 'del_plate', plate: p});
+        if (!r) return;
+        setPlate(Math.min(cur > p ? cur - 1 : cur, S.plates)); // the plates behind it move up
+        toast(r.msg);
       };
       h.append(ar, dl);
       h.onclick = () => setPlate(p);
@@ -1126,10 +1193,9 @@ function objList() {
   np.innerHTML = `<span class="ic">${icon('plus')}</span>Plate`;
   np.onclick = async () => {
     const r = await op({op: 'add_plate'});
-    if (r) {
-      toast(r.msg);
-      curPlate = S.plates + 1;
-    }
+    if (!r) return;
+    toast(r.msg);
+    setPlate(S.plates);
   };
   aa.innerHTML = `<span class="ic">${icon('grid')}</span>Arrange all plates`;
   aa.title = 'Repack every object onto as few plates as possible';
@@ -1219,7 +1285,7 @@ function objRows(L, list) {
           del,
           ...(['negative_part', 'support_blocker', 'support_enforcer'].includes(p.type)
             ? []
-            : [chip(p.extruder, (k) => op({op: 'set_ext', id: o.id, part: i, ext: k}))])
+            : [chip(p.extruder, (k) => op({op: 'set_ext', id: o.id, part: i, ext: k}), null, o.id)])
         );
         pr.onclick = () => {
           // pick this volume: the gizmo now moves / rotates / scales only it
@@ -1235,8 +1301,7 @@ function objRows(L, list) {
 
 let PR = null; // last printer status
 async function loadPrinter() {
-  const r = await fetch('/api/printer');
-  PR = await r.json();
+  PR = await req('/api/printer');
   filTab();
 }
 // ---- Monitor: camera (~1 fps) + printer status, as a modal or pinned as a small floating window
@@ -1267,8 +1332,9 @@ const TNAME = {
 };
 // "2h 21m left · done 14:52" — day named when it's not today ("tomorrow 02:10", "Thu 09:30")
 function eta(s, full) {
-  const h = Math.floor(s / 3600),
-    m = Math.round((s % 3600) / 60),
+  const min = Math.round(s / 60),
+    h = Math.floor(min / 60),
+    m = min % 60,
     left = h ? `${h}h ${m}m` : `${m}m`;
   const t = new Date(Date.now() + s * 1000),
     now = new Date(),
@@ -1278,6 +1344,8 @@ function eta(s, full) {
     days === 0 ? hm : days === 1 ? `tomorrow ${hm}` : `${t.toLocaleDateString([], {weekday: 'short'})} ${hm}`;
   return full ? `${left} left · done ${when}` : `${left} · ${when}`;
 }
+// " · layer 3/120"; nothing before the first layer is reported
+const layerOf = (p, word = 'layer ') => (p.layer?.[0] == null ? '' : ` · ${word}${p.layer[0]}/${p.layer[1] ?? '?'}`);
 function monStatus(full) {
   // refreshes itself every 5 s while on the page
   const box = el('div', 'mon');
@@ -1290,11 +1358,7 @@ function monStatus(full) {
       el(
         'div',
         'mst',
-        !busy
-          ? p.state
-          : full
-            ? `${p.state} · ${p.progress} % · layer ${p.layer[0]}/${p.layer[1]}`
-            : `${p.progress} % · ${p.layer[0]}/${p.layer[1]}`
+        !busy ? p.state : full ? `${p.state} · ${p.progress} %${layerOf(p)}` : `${p.progress} %${layerOf(p, '')}`
       )
     );
     if (busy && p.remaining_s != null) box.append(el('div', full ? 'meta' : 'meta sm', eta(p.remaining_s, full)));
@@ -1327,9 +1391,7 @@ function monStatus(full) {
       return;
     }
     if (document.hidden || !box.getClientRects().length) return;
-    try {
-      draw((PR = await (await fetch('/api/printer')).json()));
-    } catch {}
+    draw((PR = await req('/api/printer')));
   };
   const iv = setInterval(tick, 5000);
   setTimeout(tick, 50);
@@ -1384,7 +1446,7 @@ function printerCard() {
   st.style.marginBottom = '6px';
   st.textContent =
     PR.state === 'printing' || PR.state === 'paused'
-      ? `${PR.state} · ${PR.file} · ${PR.progress} % · layer ${PR.layer[0]}/${PR.layer[1]}`
+      ? `${PR.state} · ${PR.file} · ${PR.progress} %${layerOf(PR)}`
       : `${PR.state} · ${PR.host}`;
   c.append(st);
   PR.filaments.forEach((f) => {
@@ -1412,13 +1474,14 @@ const deClass = (d) => (d < 5 ? 'good' : d < 12 ? 'ok' : 'bad');
 const optLabel = (o) => (o.kind === 'phys' ? `Filament ${o.ext}` : `Mix ${o.ids.join('+')} · ${o.weights.join('/')} %`);
 async function colourMapDialog(source) {
   toast('Matching colours…');
-  let r = await busy(fetch('/api/colours/plan?source=' + source).then((r) => r.json()));
+  let r = await busy(req('/api/colours/plan?source=' + source));
   if (r.error && source === 'printer') {
     toast('Printer unreachable — matching to the project filaments', true);
-    r = await busy(fetch('/api/colours/plan?source=project').then((r) => r.json()));
     source = 'project';
-  }
-  $('toast').hidden = true;
+    r = await call('/api/colours/plan?source=project');
+    if (!r) return;
+  } else if (r.error) return toast(r.error, true);
+  else $('toast').hidden = true;
   const box = el('div'),
     choice = {};
   box.append(
@@ -1430,10 +1493,14 @@ async function colourMapDialog(source) {
   );
   const pal = el('div', 'maprow');
   pal.append(el('span', 'mut', 'Target:'));
-  r.physical.forEach((c, i) => {
+  r.filaments.forEach((f, i) => {
     const t = el('span', 'tile sm', i + 1);
-    t.style.background = c;
-    t.style.color = ink(c);
+    t.style.background = f.colour;
+    t.style.color = ink(f.colour);
+    if (f.loaded === false) {
+      t.style.opacity = 0.35;
+      t.title = 'Empty slot, not used';
+    }
     pal.append(t);
   });
   box.append(pal);
@@ -1481,32 +1548,18 @@ async function colourMapDialog(source) {
     box.append(row, opts);
   }
   if (!r.targets.length) box.append(el('div', 'empty', 'No coloured objects in the project.'));
-  const foot = el('div', 'mfoot'),
-    cancel = el('button', 'btn2', 'Cancel'),
+  const cancel = el('button', 'btn2', 'Cancel'),
     ok = el('button', 'primary', 'Apply');
   cancel.onclick = closeModal;
   ok.onclick = async () => {
-    const fil =
-      source === 'printer'
-        ? PR.filaments.map((f) => ({colour: f.colour, type: f.type}))
-        : S.filaments.map((f) => ({colour: f.colour}));
-    const res = await op({op: 'apply_colour_map', filaments: fil, map: choice});
+    // the palette this plan was made for, not what the printer has loaded by now
+    const res = await op({op: 'apply_colour_map', filaments: r.filaments, map: choice});
     if (res) {
       closeModal();
       toast(res.msg);
     }
   };
-  document.querySelectorAll('.mfoot').forEach((f) => f.remove());
-  foot.append(cancel, ok);
-  modal('Map colours', box);
-  $('mbody').after(foot);
-  const kill = new MutationObserver(() => {
-    if ($('modal').hidden) {
-      foot.remove();
-      kill.disconnect();
-    }
-  });
-  kill.observe($('modal'), {attributes: true});
+  modal('Map colours', box, [cancel, ok]);
 }
 let FILPRESETS = null;
 const FILFIELDS = [
@@ -1520,11 +1573,15 @@ const FILFIELDS = [
   ['fan_min_speed', 'Fan min', '%'],
   ['fan_max_speed', 'Fan max', '%'],
 ];
+const FILNIL = ['filament_retraction_length', 'filament_retraction_speed']; // may be 'nil' = the printer's own value
+const dec = (s) => s.trim().replace(',', '.'); // a typed decimal comma
 async function filamentModal(i) {
-  FILPRESETS = await (await fetch('/api/filaments')).json();
+  FILPRESETS = await call('/api/filaments');
+  if (!FILPRESETS) return;
   const f = S.filaments[i],
     box = el('div', 'form'),
-    cur = f.vals || {};
+    cur = f.vals || {},
+    val = (v) => (v == null || v === 'nil' ? '' : String(v));
   const ps = el('select'),
     byType = {};
   for (const [n, v] of Object.entries(FILPRESETS))
@@ -1552,51 +1609,44 @@ async function filamentModal(i) {
       Object.assign(el('input'), {
         type: 'text',
         inputMode: 'decimal',
-        value: cur[k] ?? '',
-        placeholder: 'printer default',
+        value: val(cur[k]),
+        placeholder: FILNIL.includes(k) ? 'printer default' : '',
       })
     );
   ps.onchange = () => {
     const p = FILPRESETS[ps.value];
-    if (p) for (const [k] of FILFIELDS) inp[k].value = p[k]?.[0] ?? '';
+    if (p) for (const [k] of FILFIELDS) inp[k].value = val(p[k]?.[0]);
   };
-  const val = (v) => (v === 'nil' ? '' : v);
-  for (const [k] of FILFIELDS) inp[k].value = val(inp[k].value);
-  const foot = el('div', 'mfoot'),
+  const foot = [],
     save = el('button', 'btn2', 'Save as my preset…'),
     ok = el('button', 'primary', 'Apply');
+  // all changes in one op = one undo step; true when there are none
   async function apply() {
-    if (
-      col.value.toUpperCase() !== f.colour.toUpperCase() &&
-      !(await op({op: 'set_filament_colour', filament: i + 1, colour: col.value}))
-    )
-      return false;
-    if (
-      ps.value &&
-      ps.value !== f.preset &&
-      !(await op({op: 'set_filament_preset', filament: i + 1, preset: ps.value}))
-    )
-      return false;
-    const base =
-      FILPRESETS[ps.value] && ps.value !== f.preset
-        ? Object.fromEntries(FILFIELDS.map(([k]) => [k, val(FILPRESETS[ps.value][k]?.[0] ?? '')]))
-        : Object.fromEntries(FILFIELDS.map(([k]) => [k, val(cur[k] ?? '')]));
-    const values = {};
-    for (const [k] of FILFIELDS)
-      if (inp[k].value.trim() !== String(base[k]) && inp[k].value.trim() !== '') values[k] = inp[k].value.trim();
-    if (values.nozzle_temperature) values.nozzle_temperature_initial_layer = values.nozzle_temperature;
-    if (values.hot_plate_temp) {
-      const b = values.hot_plate_temp;
-      delete values.hot_plate_temp;
-      return !!(await op({op: 'set_filament_values', filament: i + 1, bed: b, values}));
+    const preset = ps.value && ps.value !== f.preset ? ps.value : null, // a newly picked preset brings its values along
+      values = {};
+    for (const [k, l] of FILFIELDS) {
+      const v = dec(inp[k].value);
+      if (v === val(preset ? FILPRESETS[preset][k]?.[0] : cur[k])) continue;
+      if (v === '' ? !FILNIL.includes(k) : isNaN(v)) {
+        toast(`${l}: enter a number`, true);
+        inp[k].focus();
+        return null;
+      }
+      values[k] = v || 'nil';
     }
-    return !Object.keys(values).length || !!(await op({op: 'set_filament_values', filament: i + 1, values}));
+    if (values.nozzle_temperature) values.nozzle_temperature_initial_layer = values.nozzle_temperature;
+    const ch = {
+      ...(col.value.toUpperCase() !== f.colour.toUpperCase() && {colour: col.value}),
+      ...(preset && {preset}),
+      ...(Object.keys(values).length && {values}),
+    };
+    return !Object.keys(ch).length || op({op: 'set_filament', filament: i + 1, ...ch});
   }
   ok.onclick = async () => {
-    if (await apply()) {
-      closeModal();
-      toast(`Filament ${i + 1} updated`);
-    }
+    const r = await apply();
+    if (!r) return;
+    closeModal();
+    if (r !== true) toast(`Filament ${i + 1} updated`);
   };
   save.onclick = async () => {
     const n = prompt(
@@ -1614,28 +1664,21 @@ async function filamentModal(i) {
     const del = el('button', 'btn2', 'Delete preset');
     del.onclick = async () => {
       if (confirm(`Delete your preset "${ps.value}"? (the project keeps its values)`)) {
-        await postJ('/api/filaments/delete', {name: ps.value});
-        closeModal();
+        if (await postJ('/api/filaments/delete', {name: ps.value})) closeModal();
       }
     };
-    foot.append(del);
+    foot.push(del);
   }
-  document.querySelectorAll('.mfoot').forEach((x) => x.remove());
-  foot.append(save, ok);
-  modal(`Filament ${i + 1}`, box);
-  $('mbody').after(foot);
-  const kill = new MutationObserver(() => {
-    if ($('modal').hidden) {
-      foot.remove();
-      kill.disconnect();
-    }
-  });
-  kill.observe($('modal'), {attributes: true});
+  foot.push(save, ok);
+  modal(`Filament ${i + 1}`, box, foot);
 }
+// the mix being put together: {comps: [[filament, %], ...], fade, top: % of the first one at the top}; survives redraws
+let newMix = null;
 function filTab() {
   const F = $('tab-fil');
-  if (!S || (F.contains(document.activeElement) && document.activeElement.matches('input,select,textarea'))) return;
-  F.innerHTML = ''; // only while typing
+  if (!S || (F.contains(document.activeElement) && document.activeElement.matches('input:not([type=checkbox]),select')))
+    return; // only while typing
+  F.innerHTML = '';
   F.append(printerCard());
   const c1 = el('div', 'card');
   c1.append(el('div', 'ct', 'Filaments'));
@@ -1657,7 +1700,7 @@ function filTab() {
     ['+ Add filament', 1],
   ]) {
     const b = el('button', 'btn2', lbl);
-    b.disabled = mix.length > 0 || !(1 <= nPhys() + d && nPhys() + d <= 4);
+    b.disabled = mix.length > 0 || (d > 0 ? nPhys() >= 4 : nPhys() <= 1); // a foreign project can have more than 4
     if (mix.length) b.title = 'Remove the mixed colours first';
     b.onclick = () => op({op: 'set_filament_count', count: nPhys() + d});
     cnt.append(b);
@@ -1677,9 +1720,9 @@ function filTab() {
     c2.append(el('small', 'mut', 'None yet. Snapmaker Full Spectrum alternates 2–4 filaments layer by layer.'));
   const pal = el('div', 'pal');
   c2.append(el('div', 'sub', 'Mixable from your filaments — tap to add'), pal);
-  fetch('/api/colours/palette')
-    .then((r) => r.json())
-    .then((list) =>
+  req('/api/colours/palette').then(
+    (list) =>
+      !list.error &&
       list.forEach((m) => {
         const b = el('button');
         b.style.background = m.colour;
@@ -1696,7 +1739,7 @@ function filTab() {
         };
         pal.append(b);
       })
-    );
+  );
   mix.forEach((m, k) => {
     const id = nPhys() + k + 1,
       r = el('div', 'frow'),
@@ -1707,31 +1750,43 @@ function filTab() {
     const del = el('button', 'ibtn');
     del.innerHTML = `<span class="ic">${icon('trash')}</span>`;
     del.onclick = () => op({op: 'mix_del', index: k});
-    r.append(t, el('span', 'n', m.ids.join(' + ')), el('small', '', `${m.weights.join(' / ')} %`), del);
+    const share = m.grad ? `${m.grad[0]} → ${m.grad[1]} % up` : `${m.weights.join(' / ')} %`;
+    r.append(t, el('span', 'n', m.ids.join(' + ')), el('small', '', share), del);
     c2.append(r);
   });
   // new mix: 2-4 components with weights
   const ed = el('div', 'mixed');
   c2.append(el('div', 'sub', 'New mix'), ed);
-  const comps = [
-    [1, 50],
-    [Math.min(3, nPhys()), 50],
-  ];
+  if (!newMix || newMix.comps.some(([id]) => id > nPhys()))
+    newMix = {
+      comps: [
+        [1, 50],
+        [Math.min(3, nPhys()), 50],
+      ],
+      fade: false,
+      top: 10,
+    };
+  const N = newMix,
+    comps = N.comps;
   let grad = null; // [A % at the bottom, A % at the top] — 2 components only
   const gl = el('label', 'mut'),
     gc = Object.assign(el('input'), {type: 'checkbox'}),
-    ge = Object.assign(el('input'), {type: 'number', min: 1, max: 99, step: 5, value: 10, inputMode: 'numeric'});
+    ge = Object.assign(el('input'), {type: 'number', min: 1, max: 99, step: 5, value: N.top, inputMode: 'numeric'});
+  gc.checked = N.fade;
   gl.append(gc, ' Fade with height: first % at the bottom → ', ge, ' % at the top');
-  ge.oninput = () => upd();
+  ge.oninput = () => {
+    N.top = +ge.value;
+    upd();
+  };
   gc.onchange = () => {
-    if (gc.checked && comps.length === 2) {
+    N.fade = gc.checked;
+    if (N.fade) {
       // full swing by default (90 -> 10); Orca clamps further (sublayer >= 0.04 mm: 80 -> 20 % at 0.2 mm layers)
       comps[0][1] = 90;
       comps[1][1] = 10;
-      ge.value = 10;
-      return draw();
+      ge.value = N.top = 10;
     }
-    upd();
+    draw();
   };
   const prev = el('div', 'frow'),
     pt = el('span', 'tile'),
@@ -1740,6 +1795,7 @@ function filTab() {
   add.innerHTML = `<span class="ic">${icon('plus')}</span>Add mix`;
   function draw() {
     ed.innerHTML = '';
+    if (comps.length !== 2) N.fade = gc.checked = false;
     comps.forEach((cw, i) => {
       const row = el('div', 'fields'),
         s = el('select');
@@ -1762,9 +1818,11 @@ function filTab() {
       };
       w.oninput = () => {
         cw[1] = Math.max(0, +w.value || 0);
+        if (N.fade) comps[1][1] = 100 - cw[1];
         upd();
       };
-      row.append(sw, s, w, el('span', 'mut', '%'));
+      if (N.fade && i) row.append(sw, s, el('span', 'mut', 'the rest'));
+      else row.append(sw, s, w, el('span', 'mut', '%'));
       if (comps.length > 2) {
         const x = el('button', 'ibtn');
         x.innerHTML = `<span class="ic">${icon('x')}</span>`;
@@ -1790,8 +1848,7 @@ function filTab() {
     upd();
   }
   function upd() {
-    if (comps.length !== 2) gc.checked = false;
-    grad = gc.checked ? [Math.round((100 * comps[0][1]) / (comps[0][1] + comps[1][1] || 1)), +ge.value] : null;
+    grad = N.fade ? [comps[0][1], N.top] : null;
     const ids = comps.map((c) => c[0]),
       ws = comps.map((c) => c[1]),
       tot = ws.reduce((p, q) => p + q, 0) || 1,
@@ -1816,7 +1873,10 @@ function filTab() {
       weights: comps.map((c) => c[1]),
       ...(grad ? {gradient: grad} : {}),
     });
-    if (r) toast(r.msg);
+    if (!r) return;
+    toast(r.msg);
+    newMix = null;
+    filTab();
   };
   prev.append(pt, pl);
   draw();
@@ -1826,17 +1886,91 @@ function filTab() {
 
 // ---------- print settings (schema.json generated from the Orca source: pages > groups > options)
 let SCHEMA = null;
-const schemaReady = fetch('schema.json')
-  .then((r) => r.json())
-  .then((s) => (SCHEMA = s));
+req('schema.json').then((s) => {
+  if (!s.error) SCHEMA = s;
+  if (S) globalSettings();
+});
 const strip = (v) => (v == null ? '' : String(v).replace(/%$/, ''));
+const numeric = (o) => ['Int', 'Float', 'Percent', 'FloatOrPercent'].includes(o.type);
+const isNum = (o, v) => /^-?(\d+\.?\d*|\.\d+)$/.test(o.type === 'FloatOrPercent' ? strip(v) : v);
 
-let showChg = false; // kept across re-renders: resetting a value re-renders the form
-// values: current; base: inherited values (per-object form, empty = inherit) or null (global form)
-function settingsForm(values, base, objOnly) {
+// The control of one setting: {el, show(own, inherited), read(), bad()}. own = its own value or null; in the form of an
+// object or part (sub) null = inherited
+function settingControl(o, sub) {
+  if (o.type === 'Bool') {
+    const t = el('button', 'sw2');
+    t.type = 'button';
+    let v = null;
+    const draw = (inh) => t.classList.toggle('on', (v ?? inh) === '1');
+    t.onclick = () => {
+      v = t.classList.contains('on') ? '0' : '1';
+      draw();
+      t.dispatchEvent(new Event('change', {bubbles: true})); // a button fires no change
+    };
+    return {el: t, show: (own, inh) => draw(((v = own ?? null), inh)), read: () => v, bad: () => false};
+  }
+  if (o.enum) {
+    // Enum = one of the list; the other types take any number too, the list is only a suggestion
+    const s = el('select'),
+      OTHER = '\0';
+    let last = '';
+    if (sub) s.add(new Option('', ''));
+    for (const [v, l] of o.enum) s.add(new Option(l, v));
+    if (o.type !== 'Enum') s.add(new Option('Other value…', OTHER));
+    const set = (v) => {
+      if (v !== '' && ![...s.options].some((x) => x.value === v))
+        s.add(new Option(v, v), o.type === 'Enum' ? null : s.options[s.length - 1]);
+      s.value = last = v;
+    };
+    s.onchange = (e) => {
+      if (s.value !== OTHER) return (last = s.value);
+      const v = dec(prompt(o.label + (o.side ? ` (${o.side})` : ''), last) || '');
+      if (isNum(o, v)) return set(v);
+      e.stopPropagation(); // cancelled: nothing changed
+      if (v) toast(`${o.label}: enter a number`, true);
+      set(last);
+    };
+    return {
+      el: s,
+      show: (own, inh) => {
+        if (sub) s.options[0].textContent = `↳ ${(o.enum.find((e) => e[0] === inh) || [null, inh ?? 'default'])[1]}`;
+        set(own ?? '');
+      },
+      read: () => s.value || null,
+      bad: () => false,
+    };
+  }
+  const i = el('input'),
+    w = el('span', 'inp'),
+    pct = o.type === 'Percent',
+    side = pct ? '%' : o.side;
+  i.type = 'text'; // not number: Chrome drops a typed comma there unless its language is Czech, 0,28 became 028
+  if (['Int', 'Float', 'Percent'].includes(o.type)) i.inputMode = 'decimal';
+  w.append(i);
+  if (side && !sub) w.append(el('em', '', side));
+  const read = () => {
+    const v = numeric(o) ? dec(i.value) : i.value;
+    return v === '' ? (o.type === 'String' && !sub ? '' : null) : pct ? v + '%' : v;
+  };
+  return {
+    el: w,
+    show: (own, inh) => {
+      const v = pct ? strip(own) : (own ?? ''); // FloatOrPercent keeps its '%'
+      if (i.value !== v) i.value = v; // the caret stays when nothing changes
+      if (sub) i.placeholder = (pct ? strip(inh) : (inh ?? '')) + (side ? ' ' + side : '');
+    },
+    read,
+    bad: () => numeric(o) && i.value.trim() !== '' && !isNum(o, dec(i.value)),
+  };
+}
+
+let showChg = false; // shared by the project form and the dialogs
+// values: the own values; base: the inherited ones (dialog of an object or part: changes() on Apply), null for the form of
+// the project: there every change goes to save(key, value) at once and update() takes over the values from the server
+function settingsForm(values, base, save) {
   const box = el('div', 'form'),
-    get = {},
-    rows = [];
+    rows = [],
+    pages = [];
   const search = el('input', 'search');
   search.placeholder = 'Search settings…';
   search.type = 'search';
@@ -1861,32 +1995,26 @@ function settingsForm(values, base, objOnly) {
   for (const pg of SCHEMA.pages) {
     const det = el('details', 'pg'),
       sum = el('summary'),
-      cnt = el('span', 'cnt');
+      cnt = el('span', 'cnt'),
+      mine = [];
     sum.append(el('span', '', pg.name), cnt);
     det.append(sum);
-    let any = 0;
     for (const gr of pg.groups) {
-      const keys = gr.opts.filter((k) => !objOnly || SCHEMA.opts[k].obj);
+      const keys = gr.opts.filter((k) => !base || SCHEMA.opts[k].obj);
       if (!keys.length) continue;
       const grp = el('div', 'grp');
       grp.append(el('div', 'sub', gr.name));
       det.append(grp);
       for (const k of keys) {
         const o = SCHEMA.opts[k],
-          cur = values[k],
-          inh = base ? base[k] : values[k];
-        const row = el('div', 'frm'),
-          lab = el('span', 'lab');
-        row.dataset.q = [o.label, k, pg.name, gr.name].join(' ').toLowerCase();
+          ctl = settingControl(o, !!base),
+          row = el('div', 'frm'),
+          lab = el('span', 'lab'),
+          meta = el('span', 'meta'),
+          info = el('button', 'info', 'i'),
+          r = {k, ctl, el: row, adv: o.adv, q: [o.label, k, pg.name, gr.name].join(' ').toLowerCase(), busy: 0};
         row.dataset.k = k;
-        row.dataset.adv = o.adv ? 1 : '';
-        // global form: dot on every value that differs from what the applied profile gave (supports button, edits)
-        if (!base && !objOnly && (S.overrides?.[k] ?? null) !== (S.profile_ov?.[k] ?? null)) row.classList.add('chg');
-        // "changed": global = differs from the profile, object/part = has its own value
-        row.dataset.chg = (base ? cur != null : row.classList.contains('chg')) ? 1 : '';
-        const meta = el('span', 'meta');
         meta.append(el('span', 'badge ' + (o.adv ? 'adv' : 'basic'), o.adv ? 'Advanced' : 'Basic'), el('code', '', k));
-        const info = el('button', 'info', 'i');
         info.type = 'button';
         info.title = 'Help';
         info.onclick = (e) => {
@@ -1894,111 +2022,107 @@ function settingsForm(values, base, objOnly) {
           row.classList.toggle('tipo');
         };
         lab.append(el('span', 'lt', o.label), meta);
-        if (row.classList.contains('chg')) {
-          const rs = el('button', 'rst', '↺');
-          rs.type = 'button';
-          rs.title = S.profile_ov?.[k] != null ? 'Back to the profile value' : 'Back to the project value';
-          rs.onclick = async (e) => {
-            e.preventDefault();
-            rs.blur(); // a focused control inside the form blocks its re-render
-            await op({op: 'set_global', settings: {[k]: S.profile_ov?.[k] ?? S.settings[k]}});
-          };
-          lab.append(rs);
+        if (!base) {
+          r.rst = el('button', 'rst', '↺');
+          r.rst.type = 'button';
+          r.rst.onclick = () => send(r, S.profile_ov?.[k] ?? S.settings[k] ?? null);
+          lab.append(r.rst);
         }
-        row.append(info, lab);
-        let read;
-        if (o.type === 'Bool') {
-          let on = (cur ?? inh) === '1',
-            set = cur != null;
-          const t = el('button', 'sw2' + (on ? ' on' : ''));
-          t.type = 'button';
-          t.onclick = (e) => {
-            e.preventDefault();
-            on = !on;
-            set = true;
-            t.classList.toggle('on', on);
-            t.dispatchEvent(new Event('change', {bubbles: true})); // a button fires no change: the project form saves on it
-          };
-          row.append(t);
-          read = () => (base && !set ? null : on ? '1' : '0');
-        } else if (o.enum) {
-          const s = el('select');
-          if (base) s.add(new Option(`↳ ${(o.enum.find((e) => e[0] === inh) || [null, inh])[1]}`, ''));
-          for (const [v, l] of o.enum) s.add(new Option(l, v));
-          s.value = cur ?? (base ? '' : inh);
-          row.append(s);
-          read = () => s.value || null;
-        } else {
-          const i = el('input');
-          const num = ['Int', 'Float', 'Percent'].includes(o.type);
-          i.type = num ? 'number' : 'text';
-          if (num) i.inputMode = 'decimal';
-          i.step = o.type === 'Int' ? 1 : 'any';
-          const side = o.type === 'Percent' ? '%' : o.side;
-          const sv = (v) => (o.type === 'Percent' ? strip(v) : (v ?? '')); // FloatOrPercent keeps its '%'
-          i.value = sv(cur ?? (base ? null : inh));
-          if (base) i.placeholder = sv(inh) + (side ? ' ' + side : '');
-          const w = el('span', 'inp');
-          w.append(i);
-          if (side && !base) w.append(el('em', '', side));
-          row.append(w);
-          read = () => (i.value === '' ? null : o.type === 'Percent' ? i.value + '%' : i.value);
-        }
-        row.append(el('div', 'tip', o.tip || 'No description in Orca.'));
-        // global form: report only values the user changed; object form: everything that is set
-        get[k] = base
-          ? read
-          : () => {
-              const v = read();
-              return v != null && v !== String(values[k]) ? v : null;
-            };
+        row.append(info, lab, ctl.el, el('div', 'tip', o.tip || 'No description in Orca.'));
+        row.addEventListener('change', () => (base ? marks() : commit(r)));
         grp.append(row);
-        rows.push(row);
-        any++;
+        rows.push(r);
+        mine.push(r);
       }
     }
-    if (any) box.append(det);
+    if (mine.length) box.append(det);
+    pages.push({det, cnt, rows: mine});
   }
-  // per-section counters of set values
-  function count() {
-    box.querySelectorAll('details.pg').forEach((d) => {
-      const n = [...d.querySelectorAll('.frm')].filter((r) => get[r.dataset.k]() != null).length;
-      d.querySelector('.cnt').textContent = n || '';
-    });
+  function show(r) {
+    r.ctl.show(values[r.k] == null ? null : String(values[r.k]), base?.[r.k]);
+    r.was = r.ctl.read(); // the control differs from this = the user changed it
+    r.el.classList.toggle('unset', !base && values[r.k] == null); // key missing in a project of an older Orca
   }
-  box.addEventListener('change', count);
-  box.addEventListener('input', count);
-  count();
+  async function commit(r) {
+    const v = r.ctl.read();
+    if (r.ctl.bad()) toast(`${SCHEMA.opts[r.k].label}: enter a number`, true);
+    if (r.ctl.bad() || v == null)
+      show(r); // a cleared number: back to the current value
+    else if (v !== r.was) await send(r, v);
+  }
+  async function send(r, v) {
+    r.was = v;
+    r.busy++; // until the reply is on the screen, pushed states must not turn the control back
+    await save(r.k, v);
+    if (!--r.busy) show(r); // what the server made of it, or the old value when it refused
+  }
+  // "changed": project = differs from the applied profile (supports button, edits), object/part = has its own value
+  function marks() {
+    for (const r of rows) {
+      r.chg = base ? r.ctl.read() != null : (S.overrides?.[r.k] ?? null) !== (S.profile_ov?.[r.k] ?? null);
+      if (base) continue;
+      r.el.classList.toggle('chg', r.chg);
+      r.rst.hidden = !r.chg;
+      r.rst.title = S.profile_ov?.[r.k] != null ? 'Back to the profile value' : 'Back to the project value';
+    }
+    for (const p of pages) p.cnt.textContent = p.rows.filter((r) => r.chg).length || '';
+  }
+  function update(v) {
+    values = v;
+    for (const r of rows) if (!r.busy && !(r.el.contains(document.activeElement) && r.ctl.read() !== r.was)) show(r); // not while typing in it
+    marks();
+    filter(false);
+  }
+  if (base) box.addEventListener('input', marks);
+  rows.forEach(show);
+  marks();
   search.oninput = filter;
-  if (showChg) filter();
-  function filter() {
-    const q = search.value.trim().toLowerCase();
-    for (const r of rows)
-      r.hidden = (q && !r.dataset.q.includes(q)) || (!showAdv && r.dataset.adv) || (showChg && !r.dataset.chg);
-    box.querySelectorAll('.grp').forEach((g) => (g.hidden = ![...g.querySelectorAll('.frm')].some((r) => !r.hidden)));
-    box.querySelectorAll('details.pg').forEach((d) => {
-      const vis = [...d.querySelectorAll('.frm')].some((r) => !r.hidden);
-      d.hidden = !vis;
-      d.open = (!!q || showChg) && vis;
+  let before = null; // sections open before a search
+  filter();
+  function filter(open = true) {
+    const q = search.value.trim().toLowerCase(),
+      narrow = !!q || showChg;
+    for (const r of rows) r.el.hidden = (q && !r.q.includes(q)) || (!showAdv && r.adv) || (showChg && !r.chg);
+    box.querySelectorAll('.grp').forEach((g) => (g.hidden = !g.querySelector('.frm:not([hidden])')));
+    if (open && narrow) before ??= pages.map((p) => p.det.open);
+    pages.forEach((p, i) => {
+      p.det.hidden = p.rows.every((r) => r.el.hidden);
+      if (open && narrow) p.det.open = !p.det.hidden;
+      else if (open && before) p.det.open = before[i];
     });
+    if (!narrow) before = null;
   }
   return {
     el: box,
-    read: () =>
-      Object.fromEntries(
-        Object.entries(get)
-          .map(([k, f]) => [k, f()])
-          .filter(([, v]) => v != null)
-      ),
+    update,
+    // {key: value, null = inherit again} the user has changed; null when something typed is no number
+    changes: () => {
+      const wrong = rows.find((r) => r.ctl.bad());
+      if (wrong) toast(`${SCHEMA.opts[wrong.k].label}: enter a number`, true);
+      return wrong
+        ? null
+        : Object.fromEntries(rows.map((r) => [r.k, r.ctl.read(), r.was]).filter(([, v, was]) => v !== was));
+    },
   };
 }
 let gform = null;
+function globalSettings() {
+  if (!SCHEMA) return;
+  const vals = Object.assign({}, S.settings, S.overrides);
+  if (gform) return gform.update(vals);
+  gform = settingsForm(vals, null, (k, v) => op({op: 'set_global', settings: {[k]: v}}));
+  $('gset').append(gform.el);
+}
 // ---------- profiles (global = Orca presets + saved ones; object = saved favourites, merged into the object)
-let PROFS = null;
+let PROFS = null,
+  profsRev; // the state's profiles_rev it belongs to
 async function loadProfiles() {
-  PROFS = await (await fetch('/api/profiles')).json();
+  const rev = S?.profiles_rev,
+    p = await req('/api/profiles');
+  if (p.error) return; // tried again with the next state
+  PROFS = p;
+  profsRev = rev;
   profilesCard();
-  return PROFS;
 }
 function profilesCard() {
   const box = $('profs');
@@ -2050,30 +2174,17 @@ function profilesCard() {
       row.append(el('span', '', `${SCHEMA?.opts?.[k]?.label || k} = ${v}`), c);
       box.append(row);
     }
-    const foot = el('div', 'mfoot'),
-      cancel = el('button', 'btn2', 'Cancel'),
+    const cancel = el('button', 'btn2', 'Cancel'),
       ok = el('button', 'primary', 'Apply profile');
-    cancel.onclick = () => {
-      closeModal();
-      profilesCard(); // dropdown back to the current profile
-    };
+    cancel.onclick = closeModal;
     ok.onclick = async () => {
       const keep = checks.filter(([, c]) => c.checked).map(([k]) => k);
       const r = await op({op: 'apply_profile', kind: 'global', name: p.name, user: !p.builtin, keep});
       closeModal();
       if (r) toast(r.msg);
     };
-    document.querySelectorAll('.mfoot').forEach((f) => f.remove());
-    foot.append(cancel, ok);
-    modal('Switch profile', box);
-    $('mbody').after(foot);
-    const kill = new MutationObserver(() => {
-      if ($('modal').hidden) {
-        foot.remove();
-        kill.disconnect();
-      }
-    });
-    kill.observe($('modal'), {attributes: true, attributeFilter: ['hidden']});
+    modal('Switch profile', box, [cancel, ok]);
+    profilesCard(); // the dropdown shows the current profile until the new one is applied
   };
   row.append(sel);
   const cur = PROFS.global.find((p) => p.name === sel.value);
@@ -2115,24 +2226,7 @@ function profilesCard() {
     save
   );
 }
-let gformKey = '';
-async function globalSettings() {
-  await schemaReady;
-  const key = JSON.stringify([S.settings, S.overrides, S.profile_ov]);
-  if (key === gformKey || $('gset').contains(document.activeElement)) return;
-  gformKey = key;
-  const vals = Object.assign({}, S.settings, S.overrides);
-  gform = settingsForm(vals, null, false);
-  $('gset').innerHTML = '';
-  $('gset').append(gform.el);
-  gform.el.addEventListener('change', () => {
-    const ch = gform.read();
-    if (Object.keys(ch).length) op({op: 'set_global', settings: ch});
-  });
-}
-
 function objectModal(o) {
-  document.querySelectorAll('.mfoot').forEach((f) => f.remove()); // reopen ("All global") must not stack footers
   const box = el('div'),
     bb = bbox(o),
     c = bb.getCenter(new T.Vector3()).sub(plateOffset(o.plate)); // plate-local
@@ -2326,16 +2420,17 @@ function objectModal(o) {
     addc,
     el('div', 'sub', 'Print — empty = global value')
   );
-  const f = settingsForm(o.cfg || {}, Object.assign({}, S.settings, S.overrides), true);
+  const f = settingsForm(o.cfg || {}, Object.assign({}, S.settings, S.overrides));
   box.append(f.el);
-  const foot = el('div', 'mfoot'),
-    reset = el('button', 'btn2', 'All global'),
+  const reset = el('button', 'btn2', 'All global'),
     ok = el('button', 'primary', 'Apply');
   reset.onclick = async () => {
     await op({op: 'set_object', id: o.id, cfg: {}});
     objectModal(byId(o.id));
   };
   ok.onclick = async () => {
+    const settings = f.changes();
+    if (!settings) return;
     if (+PL.value !== o.plate) {
       if (!(await op({op: 'set_plate', id: o.id, plate: +PL.value}))) return;
       curPlate = +PL.value;
@@ -2346,7 +2441,7 @@ function objectModal(o) {
       op: 'set_object',
       id: o.id,
       name: nm.value,
-      cfg: f.read(),
+      settings,
       ...(p && samePlate ? {x: p[0], y: p[1]} : {}),
       ...(p ? {z: p[2]} : {}),
       rot: R.read(),
@@ -2358,20 +2453,10 @@ function objectModal(o) {
       if (+PL.value !== o.plate) view(lastView);
     }
   };
-  foot.append(reset, ok);
-  modal(o.name, box);
-  $('mbody').after(foot);
-  const kill = new MutationObserver(() => {
-    if ($('modal').hidden) {
-      foot.remove();
-      kill.disconnect();
-    }
-  });
-  kill.observe($('modal'), {attributes: true});
+  modal(o.name, box, [reset, ok]);
 }
 
 function partModal(o, i) {
-  document.querySelectorAll('.mfoot').forEach((f) => f.remove());
   const p = o.parts[i],
     box = el('div');
   const nm = el('input');
@@ -2449,35 +2534,27 @@ function partModal(o, i) {
     }
     box.append(el('div', 'sub', 'Move this part to…'), mv);
   }
-  const f = settingsForm(p.cfg || {}, Object.assign({}, S.settings, S.overrides, o.cfg), true);
+  const f = settingsForm(p.cfg || {}, Object.assign({}, S.settings, S.overrides, o.cfg));
   box.append(f.el);
-  const foot = el('div', 'mfoot'),
-    reset = el('button', 'btn2', 'Clear'),
+  const reset = el('button', 'btn2', 'Clear'),
     ok = el('button', 'primary', 'Apply');
   reset.onclick = async () => {
     await op({op: 'set_part', id: o.id, part: i, cfg: {}});
     partModal(byId(o.id), i);
   };
   ok.onclick = async () => {
+    const settings = f.changes();
+    if (!settings) return;
     const ch = ['x', 'y', 'z'].filter((a) => Math.abs(+pos[a].value - +pos[a].defaultValue) > 0.05); // omitted axis stays
     const mv = ch.length
       ? await op({op: 'move_part', id: o.id, part: i, ...Object.fromEntries(ch.map((a) => [a, +pos[a].value]))})
       : true;
-    if (mv && (await op({op: 'set_part', id: o.id, part: i, cfg: f.read(), name: nm.value}))) {
+    if (mv && (await op({op: 'set_part', id: o.id, part: i, settings, name: nm.value}))) {
       closeModal();
       toast('Saved');
     }
   };
-  foot.append(reset, ok);
-  modal(`${o.name} · ${p.name}`, box);
-  $('mbody').after(foot);
-  const kill = new MutationObserver(() => {
-    if ($('modal').hidden) {
-      foot.remove();
-      kill.disconnect();
-    }
-  });
-  kill.observe($('modal'), {attributes: true});
+  modal(`${o.name} · ${p.name}`, box, [reset, ok], o.id);
 }
 
 $('addBtn').onclick = () => {
@@ -2510,8 +2587,8 @@ $('addBtn').onclick = () => {
 // ---------- colour painting (Orca paint_color per triangle)
 let PM = null; // {o, tool, size, angle, state, pending: Map(part -> Map(state -> Set(tri)))}
 async function refreshPaint(o, gid) {
-  const g = await (await fetch('/api/paint/' + gid)).json();
-  if (o.gid !== gid) return;
+  const g = await call('/api/paint/' + gid);
+  if (!g || o.gid !== gid) return;
   (g.parts || []).forEach((pb, i) => {
     const p = o.parts[i];
     if (!p) return;
@@ -2845,6 +2922,7 @@ function closePaint() {
   ctl.mouseButtons = {LEFT: T.MOUSE.ROTATE, MIDDLE: T.MOUSE.DOLLY, RIGHT: T.MOUSE.PAN};
   ctl.touches = {ONE: T.TOUCH.ROTATE, TWO: T.TOUCH.DOLLY_PAN};
   if ($('sheet').dataset.state === 'peek') $('sheet').dataset.state = 'half';
+  refresh();
 }
 function setTool(t) {
   PM.tool = t;
@@ -2872,8 +2950,9 @@ $('pbRepl').onclick = async () => {
   // pick a colour used by the object, then the filament that replaces it
   const o = PM.o;
   await flushPaint();
-  const used = await (await fetch('/api/colours/used?id=' + o.id)).json(),
+  const used = await call('/api/colours/used?id=' + o.id),
     g = el('div', 'grid');
+  if (!used) return;
   for (const i of used) {
     const b = el('button');
     b.style.background = chipBg(i);
@@ -3391,7 +3470,7 @@ addEventListener('pointerup', async (e) => {
       if (r?.msg) toast(r.msg);
     }
     drag = null;
-    if (S) apply(S);
+    if (S) apply();
     return;
   }
   if (e.target !== cv || !down || !S || moved || PV) return;
@@ -3415,7 +3494,7 @@ async function layOnFace(o, h) {
   LAY = false;
   const r = await op({op: 'move', id: o.id, m: getM(g), plate: o.plate, drop: true});
   if (r?.msg) toast(r.msg);
-  if (S) apply(S);
+  if (S) apply();
 }
 
 // ---------- server
@@ -3428,24 +3507,46 @@ const busy = (p) => {
     if (!--nBusy) $('busy').hidden = true;
   });
 };
-async function op(body) {
-  const r = await busy(fetch('/api/op', {method: 'POST', body: JSON.stringify(body)}).then((r) => r.json()));
-  if (r.error) {
-    toast(r.error, true);
-    return null;
+// every request: the JSON reply, or {error, lost} when the server can't be reached or something else answers. Never throws
+async function req(url, opt) {
+  try {
+    const res = await fetch(url, opt),
+      r = await res.json().catch(() => null);
+    return r && (res.ok || r.error)
+      ? r
+      : {lost: true, error: `Unreadable answer from the server (${res.status}), try again`};
+  } catch {
+    return {lost: true, error: 'Server not reachable. Check the connection and try again'};
   }
-  return r;
 }
+// ... with the progress bar; a failure is shown and gives null. ok together with an error = done, with something to tell
 async function call(url, opt) {
-  const r = await busy(fetch(url, opt).then((r) => r.json()));
-  if (r.error) toast(r.error, true);
-  return r.error ? null : r;
+  const r = await busy(req(url, opt));
+  if (!r.error || r.ok) return r;
+  toast(r.error, true);
+  return null;
 }
 const postJ = (url, o) => call(url, {method: 'POST', body: JSON.stringify(o || {})});
+let lastEdit = Promise.resolve(); // edits go out one after another: of two quick taps the second must not arrive first
+const edit = (url, o) => (lastEdit = lastEdit.then(() => postJ(url, o)));
+// resolves when the change is on the screen, so callers can read S and objs right away
+async function op(body) {
+  const r = await edit('/api/op', body);
+  if (r?.rev) await seen(r.rev);
+  return r;
+}
+async function seen(rev) {
+  // the push normally comes before the reply; if it doesn't come at all (dead event stream), fetch the state
+  for (const t = Date.now(); shown < rev && Date.now() - t < 3000;) await new Promise((r) => setTimeout(r, 25));
+  if (shown >= rev) return;
+  const st = await req('/api/state');
+  if (!st.error) await apply(st);
+}
 
 $('fileBtn').onclick = async () => {
-  const fs = await (await fetch('/api/files')).json(),
+  const fs = await call('/api/files'),
     box = el('div', 'flist');
+  if (!fs) return;
   const act = (ic, t, sub, fn) => {
     const b = el('button');
     b.innerHTML = `<span class="ic">${icon(ic)}</span><span>${t}<small>${sub}</small></span>`;
@@ -3459,6 +3560,7 @@ $('fileBtn').onclick = async () => {
       if (r) {
         $('toast').hidden = true;
         selected = null;
+        if (r.warnings?.length) modal('Not everything was kept', notes([], r.warnings));
       }
     });
   };
@@ -3493,11 +3595,7 @@ $('add').onchange = async (e) => {
   e.target.value = '';
   if (!f) return;
   toast(/\.zip$/i.test(f.name) ? 'Unpacking…' : 'Adding…');
-  const r = await busy(
-    fetch(`/api/add?name=${encodeURIComponent(f.name)}&plate=${curPlate}`, {method: 'POST', body: f}).then((r) =>
-      r.json()
-    )
-  );
+  const r = await busy(req(`/api/add?name=${encodeURIComponent(f.name)}&plate=${curPlate}`, {method: 'POST', body: f}));
   if (r.ok)
     toast(
       r.added > 1
@@ -3509,26 +3607,27 @@ $('add').onchange = async (e) => {
   else if (!r.ignored?.length) return toast(r.error, true);
   if (r.ignored?.length) {
     // a zip with other stuff in it: say what was skipped
-    const box = el('div', 'ignored');
-    box.append(
-      el(
-        'p',
-        '',
-        r.ok
-          ? `Added ${r.added} object${r.added === 1 ? '' : 's'}${r.folder ? ` (files saved in ${r.folder})` : ''}. These were skipped:`
-          : r.error + '. Skipped:'
-      )
+    const intro = r.ok
+      ? `Added ${r.added} object${r.added === 1 ? '' : 's'}${r.folder ? ` (files saved in ${r.folder})` : ''}. These were skipped:`
+      : r.error + '. Skipped:';
+    modal(
+      `Skipped ${r.ignored.length} file${r.ignored.length === 1 ? '' : 's'}`,
+      notes([intro, ...(r.warnings || [])], r.ignored)
     );
-    const ul = el('ul');
-    for (const x of r.ignored) {
-      const li = el('li');
-      li.append(el('b', '', x.file), el('small', 'mut', ' — ' + x.why));
-      ul.append(li);
-    }
-    box.append(ul);
-    modal(`Skipped ${r.ignored.length} file${r.ignored.length === 1 ? '' : 's'}`, box);
-  }
+  } else if (r.warnings?.length) modal('Not everything was kept', notes([], r.warnings));
 };
+// lines of text and a list below: skipped files {file, why} or plain messages
+function notes(lines, items) {
+  const box = el('div', 'ignored'),
+    ul = el('ul');
+  box.append(...lines.map((t) => el('p', '', t)), ul);
+  for (const x of items) {
+    const li = el('li', '', x.file ? null : x);
+    if (x.file) li.append(el('b', '', x.file), el('small', 'mut', ' — ' + x.why));
+    ul.append(li);
+  }
+  return box;
+}
 
 // file name on the printer: defaults like Orca's "<project>_<types>_<time>", editable; asks before overwriting
 function defaultName(d) {
@@ -3543,7 +3642,8 @@ async function askName(d) {
   return n && n.trim().replace(/\.gcode$/i, '');
 }
 async function sendGcode(body) {
-  let r = await busy(fetch('/api/printer/send', {method: 'POST', body: JSON.stringify(body)}).then((r) => r.json()));
+  const post = (b) => busy(req('/api/printer/send', {method: 'POST', body: JSON.stringify(b)}));
+  let r = await post(body);
   if (r.stale) {
     if (
       !confirm(
@@ -3552,15 +3652,11 @@ async function sendGcode(body) {
     )
       return null;
     body = {...body, stale_ok: true};
-    r = await busy(fetch('/api/printer/send', {method: 'POST', body: JSON.stringify(body)}).then((r) => r.json()));
+    r = await post(body);
   }
   if (r.exists) {
     if (!confirm(`"${r.file}" already exists on the printer. Overwrite it?`)) return null;
-    r = await busy(
-      fetch('/api/printer/send', {method: 'POST', body: JSON.stringify({...body, overwrite: true})}).then((r) =>
-        r.json()
-      )
-    );
+    r = await post({...body, overwrite: true});
   }
   if (r.error) {
     toast(r.error, true);
@@ -3633,6 +3729,9 @@ function plateResult(R, d, multi) {
   pr.append(send, go, a);
   R.append(pr);
 }
+// Slice joins an object hanging in the air with the one it touches: right for a hat, wrong for one lifted by accident
+const mergedNote = (d) =>
+  `Joined before slicing: ${d.merged.join(', ')}. If you did not want that: Undo, then Drop onto the bed.`;
 function showResult(d) {
   const R = $('result');
   R.hidden = false;
@@ -3667,6 +3766,7 @@ function showResult(d) {
     R.append(el('div', '', d.error));
     return;
   }
+  if (d.merged?.length) R.append(el('div', 'warn', '⚠ ' + mergedNote(d)));
   const pls = d.plates || [{...d, plate: 1}],
     multi = pls.length > 1;
   if (multi)
@@ -3680,7 +3780,7 @@ function showResult(d) {
   if (d.stale) {
     const w = el('div', 'stalebar');
     w.append(el('span', '', '⟳ The plate changed since this slice — slice again'));
-    const b = el('button', 'btn2', S.slicing ? 'Abort slicing' : 'Slice again');
+    const b = el('button', 'btn2', slicing() ? 'Abort slicing' : 'Slice again');
     b.id = 'sliceAgain';
     b.onclick = () => $('slice').click(); // while slicing the main button aborts
     w.append(b);
@@ -3724,10 +3824,12 @@ $('modeSeg').onclick = (e) => {
   if (!m || e.target.disabled) return;
   m === 'prev' ? openPreview(S.result) : closePreview();
 };
-let sliceTimer = 0;
-function setSlicing(on) {
-  const b = $('slice');
-  S.slicing = on;
+let sliceTimer = 0,
+  asked = false; // our own request to slice is on its way: shown at once, before the server says so
+const slicing = () => asked || !!latest?.slicing;
+function showSlicing() {
+  const b = $('slice'),
+    on = slicing();
   b.classList.toggle('busy', on);
   if ($('sliceAgain')) $('sliceAgain').textContent = on ? 'Abort slicing' : 'Slice again';
   clearInterval(sliceTimer);
@@ -3737,23 +3839,33 @@ function setSlicing(on) {
   }
   b.lastChild.textContent = 'Slicing… tap to abort';
   const tick = async () => {
-    const p = await (await fetch('/api/slice_progress')).json().catch(() => null);
-    if (!p?.stage) return;
+    const p = await req('/api/slice_progress');
+    if (!p.stage || !slicing()) return;
     b.lastChild.textContent = `${p.of > 1 ? `Plate ${p.plate}/${p.of} · ` : ''}${p.stage} · ${Math.round(p.elapsed)}s · tap to abort`;
   };
   tick();
   sliceTimer = setInterval(tick, 800);
 }
 $('slice').onclick = async () => {
-  if (S.slicing) return fetch('/api/slice_abort', {method: 'POST'}); // second tap = abort
+  if (slicing()) return postJ('/api/slice_abort'); // second tap = abort
   closePreview();
-  setSlicing(true); // the server's state push confirms/clears it
-  const d = await postJ('/api/slice');
-  setSlicing(false);
-  if (d?.ok) {
-    await openPreview(d);
-    if (d.reused) toast('Nothing changed since the last slice — showing it');
-  } else if ($('sheet').dataset.state === 'peek') $('sheet').dataset.state = 'half';
+  asked = true;
+  showSlicing();
+  await lastEdit; // a value typed just before the tap belongs to this slice
+  const d = await busy(req('/api/slice', {method: 'POST', body: '{}'}));
+  asked = false;
+  showSlicing(); // from here on the pushed state says whether it runs
+  if (!d.ok) {
+    if (d.lost && slicing()) return; // only the connection broke: the pushed state will bring the result
+    toast(d.error, true);
+    if ($('sheet').dataset.state === 'peek') $('sheet').dataset.state = 'half';
+    return;
+  }
+  await openPreview(d);
+  if (d.reused) toast('Nothing changed since the last slice — showing it');
+  else if (d.error)
+    toast(d.error, true); // some plates failed, the others are fine
+  else if (d.merged?.length) toast(mergedNote(d), true);
 };
 $('save').onclick = async () => {
   const name = prompt('Project name (saved to the projects folder)', projName || 'project');
@@ -3764,7 +3876,7 @@ $('save').onclick = async () => {
 
 // undo / redo (server-side snapshot history, shared by every window and MCP)
 async function step(dir) {
-  const r = await postJ('/api/' + dir);
+  const r = await edit('/api/' + dir);
   if (r) toast(r.msg);
 }
 $('undo').onclick = () => step('undo');
