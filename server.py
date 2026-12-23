@@ -591,7 +591,7 @@ class H(BaseHTTPRequestHandler):
                 new = dict(colour="", type="", vendor="", sub_type="")
                 fils = [  # a project from another printer may have more filaments than the U1 can load
                     {k: f.get(k, d) for k, d in (new | {"loaded": i < 4}).items()}
-                    for i, f in enumerate(fs or S.st["filaments"])
+                    for i, f in enumerate(S.st["filaments"] if fs is None else fs)
                 ]
                 return {
                     "physical": [f["colour"] for f in fils],

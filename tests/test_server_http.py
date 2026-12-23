@@ -452,6 +452,8 @@ def test_a_colour_plan_brings_the_spools_it_was_made_for(srv, moonraker):
         ("PETG", "245"),
         ("PLA", "220"),
     ]
+    moonraker.spools = {}  # then not onto the project's own filaments either
+    assert srv("/api/colours/plan") == (400, {"error": "no filament is loaded"})
 
 
 def test_filaments_the_u1_has_no_tool_for(srv):

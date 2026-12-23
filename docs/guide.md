@@ -14,7 +14,13 @@ redo, save), the **tool bar** on the left and a **bottom sheet** with three tabs
 - **Project menu** (folder icon, top left): open a 3MF from the models folder, upload files from the phone, start a
   new project. Opening replaces the session; adding (the **+** tool) puts models on the current plate and
   arranges them.
-- Projects from Orca or Bambu Studio keep plates, paint, modifiers, per-object settings and mixes.
+- Projects from Orca or Bambu Studio keep plates, paint (colours, supports, seam, fuzzy skin), modifiers, per-object
+  settings and mixes. What can't be kept is listed when you open the file: pauses and other G-code at a height, settings
+  for a height range, variable layer height, brim ears, plate names and settings of a single plate, objects set to not
+  printable.
+- 3MF files from other programs: units, names and up to four colours are read.
+- A project for another printer gets the U1's settings when you slice it or choose a profile. What you have set here
+  stays, and a material without a U1 preset is named.
 - **Save** writes `<models>/u1web/<name>.3mf`, which opens in Snapmaker Orca too. The applied print profile is
   stored in the file and preselected when you open it again. A file of that name that belongs to another project is
   only replaced after a confirmation.
@@ -41,21 +47,26 @@ redo, save), the **tool bar** on the left and a **bottom sheet** with three tabs
 
 ## Colour
 
-- **Filaments tab**: up to four physical filaments (colour, material preset, temperatures) plus **mixes**.
+- **Filaments tab**: up to four physical filaments (colour, material preset, temperatures) plus **mixes**. A project
+  from another printer may have more; an object that uses filament 5 or higher can't be sliced before its colours are
+  mapped or filaments are removed.
 - Tap an object's colour chip to give it (or one part) a filament or a mix.
 - **Paint** tool: brush or fill on the model surface, saved as Orca paint data.
 - **Full Spectrum mixes**: blend 2-4 filaments in fixed ratios, or a **Z gradient** that fades between two
-  filaments with height. The preview uses the same pigment model as Snapmaker Orca.
+  filaments with height. The preview uses the same pigment model as Snapmaker Orca. Two filaments alternate in whole
+  layers, 1:1, 2:1, 3:1 …: 60/40 prints as 67/33, and the app shows it so. A gradient over a small range or with very
+  thin layers prints as one flat blend; the app says when.
 - **Printer card**: shows the filaments loaded in the U1 (RFID). "Use the printer's colours" copies them into the
   project; "Map colours to the printer…" recolours a model made for other filaments onto what is loaded, using the
-  closest colour or mix (CIEDE2000). The colours you set are written into the G-code, so the printer's print
-  screen shows them.
+  closest colour or mix (CIEDE2000). Empty heads are not used and different materials are not mixed. Another material,
+  or a Snapmaker spool with a preset of its own, also loads that preset; the message lists it. The colours you set are
+  written into the G-code, so the printer's print screen shows them.
 
 ## Print settings and profiles
 
 - **Print tab → Profiles**: the Snapmaker U1 process presets (0.08-0.28 mm) and your saved profiles. Switching
-  profile can keep your own changes. "(modified)" means settings differ from the profile. Saving your settings as a
-  profile makes it the current one.
+  profile can keep your own changes. "(modified)" means settings differ from the profile, also in a project you open
+  again. Saving your settings as a profile makes it the current one.
 - **Print settings**: all ~300 Orca options grouped like Orca's Print tab, with search and a help text per
   option (tap the label). A value Orca could not use is refused with the allowed range or choices.
   - **Show advanced** hides or shows the advanced options.

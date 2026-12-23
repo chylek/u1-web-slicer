@@ -96,6 +96,14 @@ Every request gets a JSON reply; a failure is a 4xx/5xx with `{"error": "<readab
 | `GET /api/colours/plan`, `/api/colours/used`, `/api/colours/palette` | colour mapping and mixing |
 | `GET /api/printer`, `/api/printer/camera.jpg`, `POST /api/printer/sync`, `/api/printer/send` | printer |
 
+The replies of open, upload, add and add_path have `warnings`: what the file holds that u1web can't keep
+(`threemf.parse`).
+
+`GET /api/colours/plan` returns the `filaments` it was made for, with `loaded`; op `apply_colour_map {filaments, map}`
+gets them back unchanged, so another spool in the printer meanwhile changes nothing. Options are never on a filament that
+isn't loaded, and only filaments of one type are mixed. The op also loads the material presets (`Session._put_spools`,
+shared with the printer sync).
+
 `POST /api/save {name}` answers `{"ok": false, "exists": true, "name": ...}` and writes nothing when the file exists and
 is not this project's own; `overwrite: true` replaces it.
 
@@ -104,5 +112,12 @@ is not this project's own; `overwrite: true` replaces it.
 - The CLI needs a writable `--datadir` and `HOME` (both under `U1WEB_DATA`), and `--allow-newer-file`.
 - Each plate is sliced as its own one-plate 3MF; the U1 prints plates one after another.
 - An object floating above the bed makes Orca fail with an "empty layer" error, so the server checks first.
-- Mixed filaments are rows in `mixed_filament_definitions`; their virtual filament ids follow the physical ones.
+- Mixed filaments are rows in `mixed_filament_definitions`; their virtual filament ids follow the physical ones. Rows
+  that Orca would skip are dropped on load (`known_mixes`), the others keep their text, because it may hold more than we
+  show (a layer pattern, surface offsets). A pair prints in whole layers (`colormix.layers`).
+- Orca fades a gradient only where it is painted, reads wall and infill filaments only from the part, and turns the
+  triangles of a painted inside-out mesh round. `Session._merged` and `threemf.build` see to that; the first two go only
+  into the file that is sliced, not into a saved project.
+- A profile of ours names only what it changes. `PRESETS` fills the rest from the U1 base project, so that applying one
+  resets everything; on open, what differs from the named profile becomes the overrides (`Session._find_changes`).
 - Flow-variant filament keys are interleaved per `filament_flow_step_size` (see `threemf.per_slot`, `threemf.resize_slots`).
