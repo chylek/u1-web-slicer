@@ -3483,8 +3483,10 @@ cv.addEventListener('pointerdown', (e) => {
   cast(e);
   const h = ray.intersectObjects([...wipeMeshes.filter((w) => w.visible), ...meshes()], false)[0], // whatever is in front
     i = wipeMeshes.indexOf(h?.object);
-  if (i >= 0) grab(e, h, {wipe: true, i, at: wipeMeshes[i].userData.at});
-  else if (h && h.object.userData.obj === selected) grab(e, h, {o: selected.id, m0: selected.group.matrix.clone()});
+  if (i >= 0) {
+    const at = wipeMeshes[i].userData.at;
+    grab(e, h, {wipe: true, i, at, x: at[0], y: at[1]});
+  } else if (h && h.object.userData.obj === selected) grab(e, h, {o: selected.id, m0: selected.group.matrix.clone()});
 });
 cv.addEventListener('pointermove', (e) => {
   if (!ctl.enabled) ctl._trackPointer(e); // a pinch that follows starts from where the finger is now
