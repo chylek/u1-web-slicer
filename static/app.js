@@ -502,10 +502,15 @@ $('tabs').onclick = (e) => {
 function setM(g, m) {
   place(g, new T.Matrix4().set(m[0], m[3], m[6], m[9], m[1], m[4], m[7], m[10], m[2], m[5], m[8], m[11], 0, 0, 0, 1));
 }
-// the group shows exactly this matrix; put together again from its parts it would lose a skew. The parts are only for reading
+// the group shows exactly this matrix; put together again from its parts it would lose a skew. The parts are only for reading,
+// with the meaning of Session.decompose: mirrored = negative scale.x, rotation = that of the X axis and the XY plane
 function place(g, M) {
   g.matrix.copy(M);
   g.matrix.decompose(g.position, g.quaternion, g.scale);
+  const X = new T.Vector3().setFromMatrixColumn(M, 0).divideScalar(g.scale.x),
+    Y = new T.Vector3().setFromMatrixColumn(M, 1);
+  Y.addScaledVector(X, -Y.dot(X)).normalize();
+  g.quaternion.setFromRotationMatrix(new T.Matrix4().makeBasis(X, Y, X.clone().cross(Y)));
   g.matrixWorldNeedsUpdate = true;
 }
 function getM(g) {
@@ -2464,7 +2469,7 @@ function objectModal(o) {
     if (Object.keys(settings).length) e.settings = settings;
     P.map(typed).forEach((v, i) => v !== null && (e['xyz'[i]] = v));
     if (any(R.map(typed))) e.rot = R.map(typed);
-    if (any(K.map(typed))) e.scale = K.map(typed);
+    if (any(K.map(typed))) e.scale = K.map((n, i) => typed(n) && typed(n) * Math.sign(o.group.scale.toArray()[i])); // mirrored stays mirrored
     if (+PL.value !== plate) {
       if (!(await op({op: 'set_plate', id, plate: +PL.value}))) return;
       setPlate((plate = +PL.value));
@@ -3423,7 +3428,13 @@ addEventListener(
     if (e.target !== cv || !S || PV) return;
     if (e.isPrimary) fingers.clear();
     fingers.add(e.pointerId);
-    if (fingers.size < 2) return;
+    if (fingers.size < 2) {
+      // from the side the middle handle is hidden and the arrows meet there: the middle is an ordinary drag of the object then
+      const c = pivot.position.clone().project(cam),
+        off = Math.hypot(((c.x + 1) / 2) * innerWidth - e.clientX, ((1 - c.y) / 2) * innerHeight - e.clientY);
+      if (GZ === 'move' && !selPart && Math.abs(tc.eye.z) < 0.2 && off < innerHeight / 30) tc.enabled = false;
+      return;
+    }
     tc.enabled = false;
     down = null;
     cancelStroke();
@@ -3937,11 +3948,14 @@ addEventListener('keydown', (e) => {
 });
 
 // live updates: browser, MCP and other tabs all edit the same session
-let es;
+let es,
+  beat = 0; // the last named ping (one every 15 s); 0 = this server sends none
 function connect() {
   es?.close();
+  beat = 0;
   es = new EventSource('/api/events');
   es.addEventListener('state', (e) => apply(JSON.parse(e.data)));
+  es.addEventListener('ping', () => (beat = Date.now()));
   es.onerror = () => {
     es.close();
     setTimeout(connect, 2000);
@@ -3955,3 +3969,4 @@ document.addEventListener('visibilitychange', () => {
   else if (Date.now() - hidden > 20000) connect();
 });
 addEventListener('online', connect);
+setInterval(() => beat && Date.now() - beat > 40000 && connect(), 10000);
