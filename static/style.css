@@ -148,8 +148,9 @@ button:disabled {
 }
 
 #rail {
+  --top: calc(74px + env(safe-area-inset-top, 0px));
   position: fixed;
-  top: calc(74px + env(safe-area-inset-top, 0px));
+  top: var(--top);
   left: 10px;
   border-radius: var(--r);
   /* top to bottom, then the next column where the sheet leaves too little height (--free = its top edge, set in resize).
@@ -157,16 +158,21 @@ button:disabled {
   display: flex;
   flex-wrap: wrap;
   writing-mode: vertical-lr;
-  max-height: max(140px, calc(var(--free, 100vh) - 84px - env(safe-area-inset-top, 0px)));
+  max-height: max(90px, calc(var(--free, 100vh) - var(--top) - 10px));
   gap: 2px;
   padding: 4px;
   z-index: 4;
+}
+@media (max-width: 400px) {
+  #rail {
+    --top: calc(120px + env(safe-area-inset-top, 0px)); /* a second column would run under #views */
+  }
 }
 #rail > * {
   writing-mode: horizontal-tb;
 }
 #rail .ibtn {
-  height: 40px;
+  height: clamp(36px, calc((var(--free, 100vh) - var(--top) - 50px) / 10), 40px); /* one column where that is enough */
 }
 .gzw {
   position: relative;
@@ -1291,9 +1297,6 @@ body.paint #views {
   }
   #head {
     padding-top: 14px;
-  }
-  #rail {
-    max-height: none;
   }
   #views,
   body > #pip {

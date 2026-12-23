@@ -297,11 +297,12 @@ function resize() {
       top: orthoH / 2,
       bottom: -orthoH / 2,
     });
-  $('rail').style.setProperty('--free', sheet.top + 'px'); // it wraps into more columns above the sheet
   // keep the model centred in the free area above the bottom sheet (phones) / left of the side panel (desktop)
   const wide = WIDE.matches,
     dy = wide ? 0 : (h - sheet.top) / 2 - 30,
     dx = wide ? sheet.width / 2 - 30 : -30; // also clear the left tool rail
+  // the rail wraps into more columns above the sheet; the full sheet just covers it
+  if (wide || $('sheet').dataset.state !== 'full') $('rail').style.setProperty('--free', (wide ? h : sheet.top) + 'px');
   cam.setViewOffset(w, h, dx, dy, w, h);
   cam.updateProjectionMatrix();
 }
