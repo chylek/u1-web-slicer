@@ -23,7 +23,8 @@ redo, save), the **tool bar** on the left and a **bottom sheet** with three tabs
 ## Editing the plate
 
 - Tap an object to select it; the gizmo moves, rotates or scales it. The tool bar has lay on face, drop to bed,
-  duplicate, split, arrange, paint, the object settings dialog and delete.
+  duplicate, split, arrange, paint, the object settings dialog and delete. A copy goes to the nearest free spot; when
+  there is none, the app says so.
 - **Plates**: arrange can spill objects onto new plates; each plate is sliced and printed separately.
 - **Gap** (under the object list): the space arrange leaves between objects, 6 mm by default. Smaller fits more on a
   plate, but brims of neighbours may touch. The prime tower always keeps at
@@ -32,6 +33,11 @@ redo, save), the **tool bar** on the left and a **bottom sheet** with three tabs
   settings. Empty fields inherit the project value.
 - **Parts**: modifiers (own settings for a region), negative volumes, support blockers and enforcers. Each part can
   be moved, rotated and scaled on its own.
+- A whole object can also **act as** a modifier, negative volume or support blocker for the objects it overlaps. It then
+  goes along when they are arranged or put on another plate.
+- An object above the bed that touches another one (a hat on a head) is joined with it when you slice, and the result
+  says so; undo takes them apart again. One that touches nothing, lies outside the bed or is too tall is refused with its
+  name.
 
 ## Colour
 
@@ -61,8 +67,9 @@ redo, save), the **tool bar** on the left and a **bottom sheet** with three tabs
 - **Slice** slices every plate with objects (or one plate). The result card shows time, grams per filament and a
   G-code download.
 - **Layers** mode shows the toolpaths: layer range or single layer, coloured by filament or by feature type.
-- The prime tower is placed automatically, including its brim; if it would hang off the bed it is moved and the
-  plate re-sliced.
+- The prime tower appears as soon as a plate needs one (a second colour, painted or as an own part, or supports with
+  another filament) and is placed automatically, including its brim; if it would hang off the bed it is moved and the
+  plate re-sliced. Printing several objects one after the other ("By object") and spiral vase work without a tower.
 - **Send to U1** uploads the G-code; **Print now** uploads and starts it (refused while the printer is busy).
 
 ## Undo

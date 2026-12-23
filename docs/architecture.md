@@ -62,6 +62,20 @@ scene (colour mapping, removing a filament, ...) that would change such an objec
 - `set_object` and `set_part` change only the fields that are sent. `settings: {key: value | null}` changes single
   settings (null = back to the global value), `cfg` replaces them all.
 - `set_filament {filament, colour?, preset?, values?}` is the whole filament dialog as one undo step.
+- Transforms change the matrix that is there instead of building a new one, so a mirrored or skewed object stays that way.
+  `scale` may be negative (mirror).
+- `paint_brush` stroke centres and the `paint_region` selectors are plate coordinates in mm. A brush stroke only reaches
+  the surface that is connected to the touched point, like Orca's.
+
+### Prime tower
+
+`Session.tower(plate)` is the only place that decides whether Orca will print a tower on a plate, and how big: from the
+filaments of the solid and modifier parts, the paint, the supports and raft, and the settings (`enable_prime_tower`,
+`by object`, spiral vase). Every edit then places the towers that a plate needs. `state.wipe` holds the result for the
+windows, one entry per plate: `need`, `pos`, `fps` (footprint around the position, brim included; null = no tower).
+
+The footprint is a guess on the safe side until the plate is sliced; then the size measured in its G-code counts, for as
+long as the guess stays the same (`wipe.seen`). When a tower stuck out of the bed, the plate is sliced again.
 
 ## HTTP API (summary)
 

@@ -1744,7 +1744,6 @@ class Session:
             if (lk := self.st["locks"].get(o["id"])) and r.get("token") != lk["token"]
         }
 
-    # one filament slot (i is 0-based); used by the ops of the filament dialog and by the colour sync
     @staticmethod
     def _put_obj_settings(cur, r):
         """r["settings"] = changes to the object's or part's own settings `cur` (null takes one off), r["cfg"] = all"""
@@ -1758,6 +1757,7 @@ class Session:
         self.cfg = cfg
         self.st["cfg_id"] = self._put_cfg(cfg)
 
+    # one filament slot (i is 0-based); used by the ops of the filament dialog and by the colour sync
     def _put_colours(self, colours):
         """colours of the first slots; None keeps a slot's"""
         for f, c in zip(self.st["filaments"], colours):

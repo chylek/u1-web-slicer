@@ -593,7 +593,8 @@ TOOLS = {
     ),
     "slice": (
         "Slice with Snapmaker Orca (20-60 s per plate): every plate with objects, or just `plate`. Returns "
-        "totals plus `plates` (per plate: time, grams, G-code URL or error).",
+        "totals plus `plates` (per plate: time, grams, G-code URL or error). An object above the bed that touches "
+        "another one is made part of it first: `merged` lists these, undo takes it back.",
         {"plate": PLATE},
         lambda a: http("/api/slice", {"plate": a.get("plate")}),
     ),

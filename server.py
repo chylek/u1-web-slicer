@@ -260,7 +260,7 @@ def slice_plate(p):
                 ov = S.overlaps(p)
                 on = [] if ov else S.tower_hit(p)
             why = (
-                f"Objects overlap: {', '.join(f'{a} + {b}' for a, b in ov)} — use Arrange"
+                f"Objects overlap: {', '.join(dict.fromkeys(f'{a} + {b}' for a, b in ov))} — use Arrange"
                 if ov
                 else f"The prime tower stands on {', '.join(on)} — move the tower or use Arrange"
                 if on
