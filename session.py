@@ -284,6 +284,7 @@ class Session:
             try:
                 self.st, self.cfg = self._load(text)
                 self.rev = self.st.get("rev", 0)
+                self._wipe_state()  # a state from before 0.6 has no fps
                 self.state()
             except Exception:
                 print(f"u1web: {'state.json' if i is None else f'undo step {i}'} can't be used:", file=sys.stderr)
@@ -1554,6 +1555,9 @@ class Session:
         objs = self.on_plate(p) if objs is None else objs
         used, _ = self.printed_filaments(objs)
         if str(v.get("enable_prime_tower", "1")) != "1" or (len(used) < 2 and max(used, default=0) <= n):
+            return None
+        one_by_one = v.get("print_sequence") == "by object" and sum(not o.get("role") for o in objs) > 1
+        if one_by_one or str(v.get("spiral_mode")) == "1":
             return None
         rows = self.mix_rows()
         mixes = [rows[e - n - 1] for e in used if n < e <= n + len(rows)]

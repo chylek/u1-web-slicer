@@ -1,11 +1,13 @@
 """Placement, plates, prime tower, modifier objects and rule/brush painting"""
 
+import json
 import math
 
 import pytest
 
 import gcodeprev
 import paintree
+import session
 import threemf
 
 BOX = {"op": "add_primitive", "shape": "box", "size": [20, 20, 20]}
@@ -95,6 +97,17 @@ def test_need_follows_what_orca_prints(new_session):
     s.op({"op": "set_role", "id": "o2", "role": "support_blocker"})
     s.op({"op": "set_object", "id": "o2", "x": 60})
     assert not need()
+    # one object after the other, or a vase: no tower
+    s.op({"op": "set_role", "id": "o2", "role": None})
+    assert need()
+    glob(print_sequence="by object")
+    assert not need()
+    glob(print_sequence=None, spiral_mode="1")
+    assert not need()
+    s.op({"op": "del", "id": "o2"})
+    s.op({"op": "add_part", "id": "o1", "kind": "part", "ext": 2})
+    glob(print_sequence="by object", spiral_mode="0")
+    assert need()  # a single object gets one all the same
 
 
 def tower_gcode(path, x, y, size, layers=3):
@@ -169,15 +182,13 @@ def test_tower_warning_comes_once_and_beside_the_answer(new_session):
 def test_state_from_before_keeps_the_measured_tower(new_session):
     s = new_session()
     side_by_side(s, 1, 2)
-    w = s.st["wipe"]
     s.op({"op": "set_wipe", "x": 200, "y": 200})
     for k in ("fps", "seen", "stuck"):
-        w.pop(k, None)
-    w["fp"] = [-5, 34, -5, 34]
-    import json
-
-    st, _ = s._load(json.dumps(s.st))
-    s.st = st
+        s.st["wipe"].pop(k, None)
+    s.st["wipe"]["fp"] = [-5, 34, -5, 34]
+    (s.dir / "state.json").write_text(json.dumps(s.st))
+    s = session.Session(s.jobs, s.art)
+    assert s.state()["wipe"]["fps"] == [[-5, 34, -5, 34]] and s.summary()["wipe_tower"]["needed"] == [True]
     s.op({"op": "set_ext", "id": "o1", "ext": 3})
     assert s.st["wipe"]["fps"] == [[-5, 34, -5, 34]] and s.wipe_xy(1) == (200, 200)
 
