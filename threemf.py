@@ -3,18 +3,26 @@ Scene object = {gid, name, m:[12 numbers, 3MF row-vector matrix], parts:[{name, 
 Geometry (kept server-side per gid): {name, parts:[{name, verts, tris, paint}]} in object-local coordinates."""
 
 import base64
+import collections
 import io
 import json
+import math
 import re
 import struct
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
-NS = {"m": "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"}
+NS = {
+    "m": "http://schemas.microsoft.com/3dmanufacturing/core/2015/02",
+    "mat": "http://schemas.microsoft.com/3dmanufacturing/material/2015/02",
+}
 P = "{http://schemas.microsoft.com/3dmanufacturing/production/2015/06}path"
+MAIN = "3D/3dmodel.model"
 BASE = (Path(__file__).parent / "base_project_settings.config").read_bytes()
 ID = "1 0 0 0 1 0 0 0 1 0 0 0"
+UNITS = {"micron": 0.001, "centimeter": 10, "inch": 25.4, "foot": 304.8, "meter": 1000}  # -> mm
+MARKS = ("paint_supports", "paint_seam", "paint_fuzzy_skin")  # Orca's other brushes: only carried along
 # settings exposed in the UI (static/schema.json from tools/gen_schema.py): global = project config,
 # per object = <metadata> in model_settings.config
 SCHEMA = json.loads((Path(__file__).parent / "static/schema.json").read_text())["opts"]
@@ -76,27 +84,73 @@ def clean(k, v, o):
     return (str(int(f)) if whole else x) + ("%" if o["type"] == "Percent" else pct)
 
 
-def _tf(s):
-    v = [float(x) for x in s.split()] if s else [float(x) for x in ID.split()]
-    return lambda x, y, z: (
-        x * v[0] + y * v[3] + z * v[6] + v[9],
-        x * v[1] + y * v[4] + z * v[7] + v[10],
-        x * v[2] + y * v[5] + z * v[8] + v[11],
-    )
+def _apply(v, verts):
+    """the vertices moved by matrix v (12 numbers, 3MF row vectors)"""
+    return [
+        (
+            x * v[0] + y * v[3] + z * v[6] + v[9],
+            x * v[1] + y * v[4] + z * v[7] + v[10],
+            x * v[2] + y * v[5] + z * v[8] + v[11],
+        )
+        for x, y, z in verts
+    ]
 
 
-def _mesh(root):
+def _model(data):
+    """a .model file -> ({object id: {name, verts, tris, paint, marks, colours} or {name, comps: [(file or "", id,
+    transform)]}}, build items [(object id, matrix, printable)]), all in mm. colours = one per triangle, from the file's
+    own colour groups or materials (or None)"""
+    root = ET.fromstring(data)
+    unit = UNITS.get(root.get("unit"), 1)
+    tf = lambda e: [float(x) * (unit if i > 8 else 1) for i, x in enumerate((e.get("transform") or ID).split())]
+    marks = [k for k in MARKS if k.encode() in data]
+    groups = {
+        g.get("id"): [(c.get("color") or c.get("displaycolor") or "")[:7].upper() for c in g]
+        for q in ("mat:colorgroup", "m:basematerials")
+        for g in root.iterfind(f"m:resources/{q}", NS)
+    }
+
+    def colour(pid, i):
+        c = groups.get(pid) or []
+        return c[int(i or 0)] if int(i or 0) < len(c) else None
+
     out = {}
-    for o in root.iterfind(".//m:object", NS):
+    for o in root.iterfind("m:resources/m:object", NS):
+        own = colour(o.get("pid"), o.get("pindex"))
+        d = out[o.get("id")] = {"name": o.get("name"), "colour": own}
         me = o.find("m:mesh", NS)
         if me is None:
+            d["comps"] = [
+                ((c.get(P) or "").lstrip("/"), c.get("objectid"), tf(c))
+                for c in o.iterfind("m:components/m:component", NS)
+            ]
             continue
         vs = [(float(v.get("x")), float(v.get("y")), float(v.get("z"))) for v in me.iterfind("m:vertices/m:vertex", NS)]
+        if not math.isfinite(sum(map(sum, vs))):
+            raise ValueError(BAD_NUMBER)
         tr = list(me.iterfind("m:triangles/m:triangle", NS))
-        ts = [(int(t.get("v1")), int(t.get("v2")), int(t.get("v3"))) for t in tr]
+        d["verts"] = [(x * unit, y * unit, z * unit) for x, y, z in vs] if unit != 1 else vs
+        d["tris"] = [(int(t.get("v1")), int(t.get("v2")), int(t.get("v3"))) for t in tr]
         pa = [t.get("paint_color") for t in tr]
-        out[o.get("id")] = (vs, ts, pa if any(pa) else None)
-    return out
+        d["paint"] = pa if any(pa) else None
+        d["marks"] = {k: m for k in marks if any(m := [t.get(k) for t in tr])}
+        if groups:
+            d["colours"] = [colour(t.get("pid"), t.get("p1")) if t.get("pid") else own for t in tr]
+    return out, [(i.get("objectid"), tf(i), i.get("printable") != "0") for i in root.iterfind("m:build/m:item", NS)]
+
+
+BAD_NUMBER = "it contains coordinates that are no numbers (NaN or infinite): export it again"
+
+
+def volume(part):
+    """6 x its signed volume: negative when the triangles are inside out, like after mirroring"""
+    V = part["verts"]
+    return math.fsum(
+        V[a][0] * (V[b][1] * V[c][2] - V[b][2] * V[c][1])
+        - V[a][1] * (V[b][0] * V[c][2] - V[b][2] * V[c][0])
+        + V[a][2] * (V[b][0] * V[c][1] - V[b][1] * V[c][0])
+        for a, b, c in part["tris"]
+    )
 
 
 def pos_b64(vs, ts):
@@ -122,8 +176,6 @@ def paint_code(state):
 def subdivide(part, max_edge, max_tris=300000):
     """uniform 4-way split (shared edge midpoints -> stays watertight) until the longest edge <= max_edge or the
     triangle budget is hit. Children keep the parent's paint. Returns the number of passes."""
-    import math
-
     passes = 0
     while True:
         V, Tr = part["verts"], part["tris"]
@@ -133,7 +185,7 @@ def subdivide(part, max_edge, max_tris=300000):
         V = list(V)
         mid = {}
         nt = []
-        npaint = [] if part["paint"] else None
+        kids = lambda codes: [c for c in codes for _ in range(4)] if codes else codes
 
         def m(a, b):
             k = (a, b) if a < b else (b, a)
@@ -142,40 +194,17 @@ def subdivide(part, max_edge, max_tris=300000):
                 V.append(tuple((V[a][i] + V[b][i]) / 2 for i in range(3)))
             return mid[k]
 
-        for i, (a, b, c) in enumerate(Tr):
+        for a, b, c in Tr:
             ab, bc, ca = m(a, b), m(b, c), m(c, a)
             nt += [(a, ab, ca), (ab, b, bc), (ca, bc, c), (ab, bc, ca)]
-            if npaint is not None:
-                npaint += [part["paint"][i]] * 4
-        part.update(verts=V, tris=nt, paint=npaint)
+        part.update(verts=V, tris=nt, paint=kids(part["paint"]))
+        if part.get("marks"):
+            part["marks"] = {k: kids(m) for k, m in part["marks"].items()}
         passes += 1
-
-
-def ui_object(gid, geo, m, extruders, oid=None):
-    return {
-        "id": oid or gid,
-        "gid": gid,
-        "name": geo["name"],
-        "m": m,
-        "parts": [
-            {
-                "name": p["name"],
-                "type": p.get("type", "normal_part"),
-                "extruder": e,
-                "pos": pos_b64(p["verts"], p["tris"]),
-                "paint": base64.b64encode(bytes(min(paint_state(c), 255) for c in p["paint"])).decode()
-                if p["paint"]
-                else None,
-            }
-            for p, e in zip(geo["parts"], extruders)
-        ],
-    }
 
 
 def plate_cols(n):
     """Orca compute_colum_count: plates are laid out in a grid of ~sqrt(n) columns"""
-    import math
-
     v = math.sqrt(n)
     r = round(v)
     return r + 1 if v > r else max(1, r)
@@ -189,14 +218,72 @@ def plate_origin(p, n, bed_):
     return ((i % cols) * (bed_["x1"] - bed_["x0"]) * 1.2, -(i // cols) * (bed_["y1"] - bed_["y0"]) * 1.2)
 
 
+def _volumes(z, files, path, oid, tfs=()):
+    """the meshes of object oid of a file, components inside components too -> [(id, mesh, transforms in the order they
+    apply)]"""
+    if path not in files:
+        files[path] = _model(z.read(path))[0]
+    if oid not in files[path]:
+        raise ValueError(f"object {oid} is missing in the file")
+    o = files[path][oid]
+    if "comps" not in o:
+        return [(oid, o, tfs)]
+    return [v for sub, i, tf in o["comps"] for v in _volumes(z, files, sub or path, i, (tf, *tfs))]
+
+
+def _use_colours(cfg, geos, exts):
+    """a 3MF from another program with parts or triangles in two or more colours: up to four of them become the first
+    filaments, the parts and triangles go to theirs (the nearest one of a fifth). One colour is just the CAD program's
+    grey. exts = {gid: filament of each part}, changed in place. -> does the file have colours"""
+    import colormix
+
+    parts = [(p, exts[g], i) for g, geo in geos.items() for i, p in enumerate(geo["parts"])]
+    tris = lambda p: [c or cfg["filament_colour"][0] for c in p.pop("colours", None) or [None] * len(p["tris"])]
+    parts = [(p, ext, i, tris(p)) for p, ext, i in parts]
+    n = collections.Counter(c for *_, cs in parts for c in cs)
+    if len(n) < 2:
+        return False
+    pal = [c for c, _ in n.most_common(4)]
+    pal = [c for c in n if c in pal]  # in the order of the file
+    slot = {c: 1 + min(range(len(pal)), key=lambda k: colormix.de2000(c, pal[k])) for c in n}
+    cfg["filament_colour"] = pal + cfg["filament_colour"][len(pal) :]
+    for p, ext, i, cs in parts:
+        ext[i] = slot[collections.Counter(cs).most_common(1)[0][0]]
+        if len({slot[c] for c in cs}) > 1:
+            p["paint"] = [None if slot[c] == ext[i] else paint_code(slot[c]) for c in cs]
+    return True
+
+
+def _not_kept(z, ms, cfg):
+    """what an Orca or Bambu project has that u1web can't keep, as warnings"""
+    out, names = [], set(z.namelist())
+    has = lambda f, what: f"Metadata/{f}" in names and what in z.read(f"Metadata/{f}")
+    for f, what, label in (
+        ("custom_gcode_per_layer.xml", b"<layer ", "pauses, filament changes or G-code at a height"),
+        ("layer_config_ranges.xml", b"<range", "settings for a height range"),
+        ("layer_heights_profile.txt", b"|", "variable layer height"),
+        ("brim_ear_points.txt", b"|", "brim ears"),
+    ):
+        if has(f, what):
+            out.append(label)
+    md = [(m.get("key"), m.get("value")) for m in ms.iterfind("plate/metadata")]
+    if any(k == "plater_name" and v for k, v in md):
+        out.append("plate names")
+    if any(k in cfg and k not in ("filament_maps", "filament_map_mode") for k, _ in md):
+        out.append("settings of a single plate")
+    own = {m.get("key") for q in ("object/metadata", "object/part/metadata") for m in ms.iterfind(q)}
+    if own := sorted(k for k in own if k in cfg and k not in OBJ_SETTINGS and k != "name"):
+        out.append("these settings of single objects: " + ", ".join(own))
+    return ["Not kept from this file: " + "; ".join(out)] if out else []
+
+
 def parse(data):
     """-> (ui dict, geos {gid: geo}). 3MF only."""
     z = zipfile.ZipFile(io.BytesIO(data))
     names = set(z.namelist())
     # plain 3MFs (our generators, other slicers) lack Orca's configs: fall back to the U1 base profile / default names
-    cfg = repair(
-        json.loads(z.read("Metadata/project_settings.config") if "Metadata/project_settings.config" in names else BASE)
-    )
+    plain = "Metadata/project_settings.config" not in names
+    cfg = repair(json.loads(BASE if plain else z.read("Metadata/project_settings.config")))
     ms = (
         ET.fromstring(z.read("Metadata/model_settings.config"))
         if "Metadata/model_settings.config" in names
@@ -206,72 +293,91 @@ def parse(data):
     for o in ms.iterfind("object"):
         md = {m.get("key"): m.get("value") for m in o.iterfind("metadata")}
         info[o.get("id")] = {
-            "name": md.get("name", "?"),
+            "name": md.get("name"),
             "extruder": int(md.get("extruder", 1)),
             "cfg": {k: (v.split(",")[0] if SCHEMA[k].get("vec") else v) for k, v in md.items() if k in OBJ_SETTINGS},
-            "parts": {
-                p.get("id"): {
+            "parts": [
+                {
+                    "id": p.get("id"),
                     "_subtype": p.get("subtype", "normal_part"),
                     **{m.get("key"): m.get("value") for m in p.iterfind("metadata")},
                 }
                 for p in o.iterfind("part")
-            },
+            ],
         }
-    plate_of = {}  # Orca <plate> blocks: assembly object id -> plate number
-    for pl in ms.iterfind("plate"):
+    plate_of, n_plates = {}, 1  # Orca <plate> blocks: (assembly object id, its how manieth copy) -> plate number
+    for i, pl in enumerate(ms.iterfind("plate"), 1):
         pid = int(next((m.get("value") for m in pl.iterfind("metadata") if m.get("key") == "plater_id"), 1))
+        n_plates = max(n_plates, pid, i)  # the empty ones count for the grid too
         for mi in pl.iterfind("model_instance"):
-            oid_ = next((m.get("value") for m in mi.iterfind("metadata") if m.get("key") == "object_id"), None)
-            if oid_:
-                plate_of[oid_] = pid
-    n_plates = max(list(plate_of.values()) + [1])
+            md = {m.get("key"): m.get("value") for m in mi.iterfind("metadata")}
+            plate_of[md.get("object_id"), int(md.get("instance_id") or 0)] = pid
     bed_ = bed(cfg)
-    main = ET.fromstring(z.read("3D/3dmodel.model"))
-    top = {o.get("id"): o for o in main.iterfind("m:resources/m:object", NS)}
-    files, geos, objs = {}, {}, []
-    for item in main.iterfind("m:build/m:item", NS):
-        oid = item.get("objectid")
-        meta = info.get(oid, {"name": "obj" + oid, "extruder": 1, "parts": {}})
-        aside = meta["parts"] and all(p["_subtype"] != "normal_part" for p in meta["parts"].values())  # see role below
-        if oid not in top or (item.get("printable") == "0" and not aside):
+    top, items = _model(z.read(MAIN))
+    files, geos, objs, exts, more = {"": top}, {}, [], {}, {}
+    copies, hidden = collections.Counter(), []
+    for oid, m, printable in items:
+        inst = copies[oid]
+        copies[oid] += 1
+        if oid not in top:
             continue
-        parts, ext, pcfg = [], [], []
-        comps = list(top[oid].iterfind("m:components/m:component", NS))
-        if not comps and top[oid].find("m:mesh", NS) is not None:  # mesh directly in the build object
-            comps = [ET.Element("c", objectid=oid)]
-        for c in comps:
-            path = (c.get(P) or "").lstrip("/")
-            if path not in files:
-                files[path] = _mesh(ET.fromstring(z.read(path))) if path else _mesh(main)
-            vs, ts, pa = files[path][c.get("objectid")]
-            ctf = _tf(c.get("transform"))
-            pm = meta["parts"].get(c.get("objectid"), {})
-            parts.append(
-                {
-                    "name": pm.get("name", meta["name"]),
-                    "verts": [ctf(*v) for v in vs],
-                    "tris": ts,
-                    "paint": pa,
+        meta = info.get(oid, {"extruder": 1, "parts": []})
+        name = meta.get("name") or top[oid]["name"] or f"obj{oid}"
+        aside = meta["parts"] and all(p["_subtype"] != "normal_part" for p in meta["parts"])  # see role below
+        if not printable and not aside:
+            hidden.append(name)
+            continue
+        gid = "g" + oid
+        if gid not in geos:
+            parts, exts[gid], pcfg = [], [], []
+            for i, (cid, mesh, tfs) in enumerate(_volumes(z, files, "", oid)):
+                vs = mesh["verts"]
+                for tf in tfs:
+                    vs = _apply(tf, vs)
+                # like Orca: the i-th part, when the ids agree (parts that share a mesh have the same id), else by id
+                pm = meta["parts"][i] if i < len(meta["parts"]) and meta["parts"][i]["id"] == cid else None
+                pm = pm or next((p for p in meta["parts"] if p["id"] == cid), {})
+                e, paint = int(pm.get("extruder", meta["extruder"])), mesh["paint"]
+                if paint and set(paint) == {paint_code(e)}:  # all in its own filament: how we saved gradients once
+                    paint = None
+                part = {
+                    "name": pm.get("name") or (not info and mesh["name"]) or name,
+                    "verts": vs,
+                    "tris": mesh["tris"],
+                    "paint": paint,
                     "type": pm.get("_subtype", "normal_part"),
                 }
-            )
-            ext.append(int(pm.get("extruder", meta["extruder"])))
-            pcfg.append(
-                {k: (v.split(",")[0] if SCHEMA[k].get("vec") else v) for k, v in pm.items() if k in OBJ_SETTINGS}
-            )
-        role = None  # no solid part: an object that acts as a modifier (or negative, blocker...) and touched nothing
-        if aside and parts:
-            role = parts[0]["type"]
-            for p in parts:
-                p["type"] = "normal_part"
-        gid = "g" + oid
-        geos[gid] = {"name": meta["name"], "parts": parts}
-        m = [float(x) for x in (item.get("transform") or ID).split()]
-        p = plate_of.get(oid, 1)
+                if mesh["marks"]:
+                    part["marks"] = mesh["marks"]
+                if plain and "colours" in mesh:
+                    part["colours"] = [c or top[oid]["colour"] for c in mesh["colours"]]
+                parts.append(part)
+                exts[gid].append(e)
+                pcfg.append(
+                    {k: (v.split(",")[0] if SCHEMA[k].get("vec") else v) for k, v in pm.items() if k in OBJ_SETTINGS}
+                )
+            role = None  # no solid part: an object that acts as a modifier (or negative, blocker...), touching nothing
+            if aside and parts:
+                role = parts[0]["type"]
+                for p in parts:
+                    p["type"] = "normal_part"
+            geos[gid], more[gid] = {"name": name, "parts": parts}, (pcfg, role)
+        pcfg, role = more[gid]
+        p = plate_of.get((oid, inst)) or plate_of.get((oid, 0), 1)
         ox, oy = plate_origin(p, n_plates, bed_)
         m[9] -= ox
         m[10] -= oy  # keep plate-local coordinates
-        objs.append(dict(ui_object(gid, geos[gid], m, ext), cfg=meta.get("cfg", {}), pcfg=pcfg, plate=p, role=role))
+        cfg_ = dict(meta.get("cfg", {}))
+        objs.append(dict(id=gid, gid=gid, name=name, m=m, cfg=cfg_, pcfg=[dict(c) for c in pcfg], plate=p, role=role))
+    colours = _use_colours(cfg, geos, exts) if plain else True
+    for o in objs:
+        o["parts"] = [
+            {"name": p["name"], "type": p["type"], "extruder": e}
+            for p, e in zip(geos[o["gid"]]["parts"], exts[o["gid"]])
+        ]
+    warnings = _not_kept(z, ms, cfg)
+    if hidden:
+        warnings.append("Left out, because they are set to not printable: " + ", ".join(hidden))
     return {
         "bed": bed(cfg),
         "filaments": filaments(cfg),
@@ -287,6 +393,8 @@ def parse(data):
         "settings": {k: scalar(cfg[k]) for k in SETTINGS if k in cfg},
         "plates": n_plates,
         "cfg": cfg,
+        "colours": colours,  # False: the file says nothing about them
+        "warnings": warnings,
     }, geos
 
 
@@ -376,16 +484,20 @@ def new_scene():
 
 def load_stl(data, name):
     """Binary or ASCII STL -> geo with one part, centred in xy, sitting on z=0."""
-    tris = []
-    if len(data) >= 84 and 84 + 50 * struct.unpack_from("<I", data, 80)[0] == len(data):
-        for i in range(struct.unpack_from("<I", data, 80)[0]):
-            f = struct.unpack_from("<12f", data, 84 + 50 * i)
-            tris.append([f[3:6], f[6:9], f[9:12]])
+    said, n = struct.unpack_from("<I", data, 80)[0] if len(data) >= 84 else 0, (len(data) - 84) // 50
+    if said and said == n:
+        v = []
     else:
-        v = [tuple(map(float, m)) for m in re.findall(rb"vertex\s+(\S+)\s+(\S+)\s+(\S+)", data)]
+        num = rb"\s+([-+.\w]+)"
+        v = [tuple(map(float, m)) for m in re.findall(rb"(?i)\bvertex" + num * 3, data)]
+    if v:
         tris = [v[i : i + 3] for i in range(0, len(v) - 2, 3)]
-    if not tris:
+    elif n > 0 and said <= n:  # the count in the header may be wrong or missing, the size of the file counts
+        tris = [(f[3:6], f[6:9], f[9:12]) for f in struct.iter_unpack("<12f2x", data[84 : 84 + 50 * n])]
+    else:
         raise ValueError("no triangles in it: cut short or not an STL")
+    if not math.isfinite(sum(c for t in tris for p in t for c in p)):
+        raise ValueError(BAD_NUMBER)
     idx, vs, ts = {}, [], []
     for t in tris:
         row = []
@@ -401,8 +513,6 @@ def load_stl(data, name):
 
 def primitive(shape, size, name=None):
     """box / cylinder / sphere mesh (one part), centred in xy, sitting on z=0. size = [x, y, z] mm."""
-    import math
-
     sx, sy, sz = (float(v) for v in size)
     vs, ts = [], []
     if shape == "box":
@@ -497,7 +607,10 @@ def shells(part):
                     vs.append(V[i])
         tris = [tuple(remap[i] for i in T[n]) for n in ts]
         pa = [paint[n] for n in ts] if paint else None
-        out.append(dict(part, name=f"{part['name']} {k}", verts=vs, tris=tris, paint=pa if pa and any(pa) else None))
+        q = dict(part, name=f"{part['name']} {k}", verts=vs, tris=tris, paint=pa if pa and any(pa) else None)
+        if part.get("marks"):
+            q["marks"] = {a: m for a, v in part["marks"].items() if any(m := [v[n] for n in ts])}
+        out.append(q)
     return out
 
 
@@ -577,15 +690,21 @@ def build(cfg, geos, objects, wipe=None, mix=None, settings=None, plates=None, g
         pcfgs = o.get("pcfg") or [{}] * len(geo["parts"])
         for part, e, pcf in zip(geo["parts"], o["ext"], pcfgs):
             model.append(f'<object id="{nid}" type="model"><mesh><vertices>')
-            model += [f'<vertex x="{x:.5f}" y="{y:.5f}" z="{z:.5f}"/>' for x, y, z in part["verts"]]
+            # Orca turns the triangles of an inside-out mesh round, and its paint then lands elsewhere: a painted part
+            # that was mirrored goes in as it was before, with the mirroring in its transform
+            turned, verts = "", part["verts"]
+            if (part["paint"] or part.get("marks")) and volume(part) < 0:
+                turned, verts = ' transform="-1 0 0 0 1 0 0 0 1 0 0 0"', [(-x, y, z) for x, y, z in verts]
+            model += [f'<vertex x="{x:.5f}" y="{y:.5f}" z="{z:.5f}"/>' for x, y, z in verts]
             model.append("</vertices><triangles>")
-            pa = part["paint"]
+            attrs = [("paint_color", part["paint"]), *(part.get("marks") or {}).items()]
+            attrs = [(k, v) for k, v in attrs if v]
             model += [
-                f'<triangle v1="{a}" v2="{b}" v3="{c}"' + (f' paint_color="{pa[i]}"' if pa and pa[i] else "") + "/>"
+                f'<triangle v1="{a}" v2="{b}" v3="{c}"' + "".join(f' {k}="{v[i]}"' for k, v in attrs if v[i]) + "/>"
                 for i, (a, b, c) in enumerate(part["tris"])
             ]
             model.append("</triangles></mesh></object>")
-            comps.append(f'<component objectid="{nid}"/>')
+            comps.append(f'<component objectid="{nid}"{turned}/>')
             pmeta = "".join(
                 f'\n   <metadata key="{k}" value="{_esc(_objval(cfg, k, v))}"/>'
                 for k, v in (pcf or {}).items()
@@ -673,6 +792,7 @@ def _objval(cfg, k, v):
 
 
 def _esc(s):
+    s = re.sub("[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]", "", s)  # not allowed in XML at all
     return s.replace("&", "&amp;").replace('"', "&quot;").replace("<", "&lt;")
 
 

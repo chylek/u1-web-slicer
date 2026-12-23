@@ -170,6 +170,7 @@ def slice_plate(p):
     (d / MARK).touch()
     with S.lock:
         (d / "in.3mf").write_bytes(S.build(plate=p))
+        fades = S.flat_fades(p)
         n = S.nplates()
         (d / "name.txt").write_text((S.st["name"] or "project") + (f"_plate{p}" if n > 1 else ""))
     cj = config.in_container
@@ -236,9 +237,10 @@ def slice_plate(p):
             print("thumbnail failed:", e, file=sys.stderr)
         res.update(ok=True, gcode=f"/job/{job}/plate_1.gcode", **stats(g))
         plates = json.loads(rj.read_text()).get("sliced_plates", []) if rj.exists() else []
-        warn = [x.get("warning_message") for x in plates if x.get("warning_message")]
+        # e.g. Orca's support-necessity check ("... has floating cantilever ...")
+        warn = [x.get("warning_message") for x in plates if x.get("warning_message")][:1] + fades
         if warn:
-            res["warning"] = warn[0]  # e.g. Orca's support-necessity check ("... has floating cantilever ...")
+            res["warning"] = " · ".join(warn)
     else:
         log = orca_reason(lines)
         res.update(ok=False, error=(err or "slicing failed").strip() + (" | " + log if log else ""))
@@ -359,6 +361,7 @@ def add_files(files, name, plate):
         "added": len(ids),
         "folder": folder,
         "ignored": [{"file": f, "why": w} for f, w in ignored],
+        "warnings": S.add_warnings,
     }
 
 
@@ -422,6 +425,9 @@ def _do_slice(only=None):
         bad = [f"{name} {why}" for p in todo for name, why in S.unprintable(p)]
         if bad:
             raise ValueError("; ".join(bad))
+        many = [x for p in todo for x in S.too_many(p)]
+        if many:
+            raise ValueError("; ".join(many) + " — the U1 has 4: use Map colours, or choose one of filament 1 to 4")
         merged = S.op({"op": "merge_floating", "plates": todo})["merged"]
         done = fresh_plates()  # plate -> entry; the ones sliced before stay in the result
         proj, edits = S.st.get("proj"), S.edits
@@ -477,12 +483,13 @@ def _do_slice(only=None):
 
 
 def replace_project(load):
-    """open/new: a slice of the project that was open before is of no use any more"""
+    """open/new: a slice of the project that was open before is of no use any more. -> what load() returns"""
     with S.lock:
-        load()
+        out = load()
         slicing = S.slicing
     if slicing:
         stop_slice()
+    return out
 
 
 class H(BaseHTTPRequestHandler):
@@ -578,19 +585,27 @@ class H(BaseHTTPRequestHandler):
             except (OSError, RuntimeError) as e:
                 return self._json({"error": str(e)}, 502)
         if u.path == "/api/colours/plan":  # model colours -> printer (or current) palette, ranked options
-            src = q.get("source", ["printer"])[0]
-            phys = (
-                [f["colour"] for f in printer.status()["filaments"]]
-                if src == "printer"
-                else [f["colour"] for f in S.st["filaments"]]
-            )
-            return self._locked(lambda: {"physical": phys, "targets": S.colour_plan(phys)})
+            fs = printer.status()["filaments"] if q.get("source", ["printer"])[0] == "printer" else None
+
+            def plan():
+                fils = [
+                    {k: f.get(k, d) for k, d in dict(colour="", type="", vendor="", sub_type="", loaded=True).items()}
+                    for f in fs or S.st["filaments"]
+                ]
+                return {
+                    "physical": [f["colour"] for f in fils],
+                    "filaments": fils,
+                    "targets": S.colour_plan(fils),
+                }
+
+            return self._locked(plan)
         if u.path == "/api/colours/used":  # filament ids used by one object (parts + paint)
             return self._locked(lambda: sorted(S.used_ids([S.obj(q["id"][0])])))
         if u.path == "/api/colours/palette":  # quick-add mixable colours from the current filaments
             import colormix
 
-            return self._json(colormix.palette([f["colour"] for f in S.st["filaments"]]))
+            fils = [dict(f) for f in S.st["filaments"]]
+            return self._json(colormix.palette([f["colour"] for f in fils], sessmod.may_mix(fils)))
         if u.path == "/api/profiles":
             return self._locked(S.profiles)
         if u.path == "/api/filaments":  # built-in + user filament presets {name: {key: [values]}}
@@ -664,8 +679,8 @@ class H(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         q = parse_qs(u.query)
         if u.path == "/api/upload":  # binary 3MF -> replaces the session
-            replace_project(lambda: S.open(body, q.get("name", ["upload.3mf"])[0]))
-            return self._json({"ok": True})
+            warn = replace_project(lambda: S.open(body, q.get("name", ["upload.3mf"])[0]))
+            return self._json({"ok": True, "warnings": warn})
         if u.path == "/api/add":  # binary STL/3MF -> added to the session
             n = q.get("name", ["part.stl"])[0]
             res = add_files([(body, n)], n, q.get("plate", [1])[0])
@@ -673,8 +688,8 @@ class H(BaseHTTPRequestHandler):
         r = json.loads(body or b"{}")
         if u.path == "/api/open":
             p = self._art(r["path"], (".3mf",))
-            replace_project(lambda: S.open(p.read_bytes(), p.name, str(p.relative_to(ART))))
-            return self._json({"ok": True})
+            warn = replace_project(lambda: S.open(p.read_bytes(), p.name, str(p.relative_to(ART))))
+            return self._json({"ok": True, "warnings": warn})
         if u.path == "/api/add_path":
             p = Path(r["path"]) if Path(r["path"]).is_absolute() else self._art(r["path"], (".3mf", ".stl", ".zip"))
             res = add_files([(p.read_bytes(), p.name)], p.name, r.get("plate"))
@@ -685,10 +700,7 @@ class H(BaseHTTPRequestHandler):
             replace_project(S.new)
             return self._json({"ok": True})
         if u.path == "/api/printer/sync":  # RFID colours from the U1 -> project filaments
-            fs = printer.status()["filaments"]
-            return self._json(
-                S.op({"op": "set_filaments", "filaments": [{"colour": f["colour"], "type": f["type"]} for f in fs]})
-            )
+            return self._json(S.op({"op": "set_filaments", "filaments": printer.status()["filaments"]}))
         if u.path == "/api/printer/send":  # last sliced G-code -> printer; start only on explicit request
             res = S.st.get("result") or {}
             pls = res.get("plates") or ([dict(res, plate=1)] if res.get("ok") else [])

@@ -70,11 +70,7 @@ def map_colours(source, overrides):
         raise ValueError(plan["error"])
     choice = {str(t["id"]): t["best"] for t in plan["targets"]}
     choice.update({str(k): v for k, v in overrides.items()})
-    if source == "printer":
-        fil = [{"colour": f["colour"], "type": f["type"]} for f in http("/api/printer")["filaments"]]
-    else:
-        fil = [{"colour": c} for c in plan["physical"]]
-    return op(op="apply_colour_map", filaments=fil, map=choice)
+    return op(op="apply_colour_map", filaments=plan["filaments"], map=choice)
 
 
 def find_settings(query, per_object=False, limit=25):

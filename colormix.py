@@ -1,6 +1,8 @@
 """Colour mixing for Snapmaker Full Spectrum: FilamentMixer pigment blend (same model Snapmaker Orca uses for mixed
 filament colours), CIEDE2000 distance, and best recipe search (physical filament or 2-filament mix)."""
 
+import functools
+import itertools
 import json
 import math
 from pathlib import Path
@@ -59,6 +61,16 @@ def norm(ids, weights):
     w[0] += 100 - sum(w)
     pairs = sorted(zip(ids, w), key=lambda p: (-p[1], p[0]))
     return tuple(p[0] for p in pairs), tuple(p[1] for p in pairs)
+
+
+def layers(weights):
+    """the shares Orca prints a mix of two with. It alternates whole layers, one of the smaller share to n of the other
+    (compute_gradient_ratios in MixedFilament.cpp): 60/40, 65/35 and 70/30 all come out as 67/33"""
+    if len(weights) != 2 or min(weights) <= 0:
+        return tuple(weights)
+    n = int(max(weights) / min(weights) + 0.5)
+    more = round(100 * n / (n + 1))
+    return (more, 100 - more) if weights[0] >= weights[1] else (100 - more, more)
 
 
 def recipe_colour(physical, ids, weights):
@@ -124,59 +136,48 @@ def de2000(h1, h2):
     return math.sqrt((dL / SL) ** 2 + (dC / SC) ** 2 + (dH / SH) ** 2 + RT * (dC / SC) * (dH / SH))
 
 
-def mixes(physical, step=5, lo=10, hi=90, multi_step=10):
-    """recipes: pairs every `step` %, plus 3- and 4-filament mixes every `multi_step` % (each component >= 10 %)"""
-    import itertools
-
-    n = len(physical)
-    out = []
-    for a in range(1, n + 1):
-        for b in range(a + 1, n + 1):
-            for p in range(lo, hi + 1, step):
-                out.append(((a, b), (100 - p, p)))
-    for k in (3, 4):
-        for ids in itertools.combinations(range(1, n + 1), k):
-            for ws in itertools.product(range(10, 100, multi_step), repeat=k - 1):
-                last = 100 - sum(ws)
-                if last >= 10:
-                    out.append((ids, ws + (last,)))
-    seen, res = set(), []
-    for ids, ws in out:
-        key = norm(ids, ws)
-        if key in seen:
-            continue
-        seen.add(key)
-        res.append((*key, recipe_colour(physical, *key)))
-    return res
+@functools.lru_cache(maxsize=2)
+def mixes(physical, groups, multi_step=10):
+    """recipes within each group of filaments that may be mixed: pairs with 1 to 9 layers of one to one of the other,
+    plus, for groups of up to 4 (more take minutes), 3- and 4-filament mixes every `multi_step` %"""
+    out = {}
+    for g in groups:
+        for pair in itertools.combinations(g, 2):
+            for n in range(1, 10):
+                for ws in ((n, 1), (1, n)):
+                    out[norm(pair, layers(ws))] = 0
+        for k in (3, 4) if len(g) <= 4 else ():
+            for ids in itertools.combinations(g, k):
+                for ws in itertools.product(range(10, 100, multi_step), repeat=k - 1):
+                    if sum(ws) <= 90:
+                        out[norm(ids, (*ws, 100 - sum(ws)))] = 0
+    return [(*key, recipe_colour(physical, *key)) for key in out]
 
 
-def _opt(ids, ws, colour, de):
+def option(ids, ws, colour, de):
+    """a mix as the plan and the UI pass it around"""
     o = {"kind": "mix", "ids": list(ids), "weights": list(ws), "colour": colour, "de": de}
     if len(ids) == 2:
         o.update(a=ids[0], b=ids[1], pct=ws[1])  # pair fields (old clients / readable)
     return o
 
 
-def candidates(target, physical, _cache={}):  # noqa: B006 - deliberate one-entry memo
-    """ranked options for a target colour: physical filaments and mixes (2-4 components) with CIEDE2000 dE"""
-    key = tuple(physical)
-    if key not in _cache:
-        _cache.clear()
-        _cache[key] = mixes(physical)
-    out = [
-        {"kind": "phys", "ext": i + 1, "colour": c.upper(), "de": round(de2000(target, c), 1)}
-        for i, c in enumerate(physical)
-    ]
-    out += [_opt(ids, ws, c, round(de2000(target, c), 1)) for ids, ws, c in _cache[key]]
+def candidates(target, physical, groups=None):
+    """ranked options for a target colour: physical filaments and mixes (2-4 components) with CIEDE2000 dE. groups = the
+    filaments to choose from (1-based ids), only those of the same group are mixed; None: all of them"""
+    groups = tuple(map(tuple, [range(1, len(physical) + 1)] if groups is None else groups))
+    phys = [(i, physical[i - 1]) for i in sorted(itertools.chain(*groups))]
+    out = [{"kind": "phys", "ext": i, "colour": c.upper(), "de": round(de2000(target, c), 1)} for i, c in phys]
+    out += [option(ids, ws, c, round(de2000(target, c), 1)) for ids, ws, c in mixes(tuple(physical), groups)]
     out.sort(key=lambda o: o["de"])
     return out
 
 
-def best(target, physical, same_colour=12.0, min_gain=5.0, per_extra=1.5):
+def best(target, physical, groups=None, same_colour=12.0, min_gain=5.0, per_extra=1.5):
     """Pure filaments print cleaner than mixes: keep the closest filament while it is the 'same colour, other shade'
     (dE <= same_colour); otherwise take the best mix if clearly closer (min_gain). Each extra component beyond two costs
     `per_extra` dE in the ranking (more tool changes / coarser cycle)."""
-    c = candidates(target, physical)
+    c = candidates(target, physical, groups)
     phys = min((o for o in c if o["kind"] == "phys"), key=lambda o: o["de"])
     mixes_ = [o for o in c if o["kind"] == "mix"]
     m = min(mixes_, key=lambda o: o["de"] + per_extra * (len(o["ids"]) - 2)) if mixes_ else None
@@ -185,25 +186,19 @@ def best(target, physical, same_colour=12.0, min_gain=5.0, per_extra=1.5):
     return m
 
 
-def palette(physical, n=16, min_de=8.0):
+def palette(physical, groups=None, n=16, min_de=8.0):
     """distinct, useful mixable colours (each >= min_de from the filaments and from each other): pairs 25/50/75 % first,
-    then 3-filament mixes"""
-    import itertools
-
-    cand = [
-        ((a, b), (100 - p, p))
-        for a in range(1, len(physical) + 1)
-        for b in range(a + 1, len(physical) + 1)
-        for p in (25, 50, 75)
-    ]
-    for ids in itertools.combinations(range(1, len(physical) + 1), 3):
+    then 3-filament mixes; groups as in candidates()"""
+    groups = [range(1, len(physical) + 1)] if groups is None else groups
+    cand = [(ab, (100 - p, p)) for g in groups for ab in itertools.combinations(g, 2) for p in (25, 50, 75)]
+    for ids in (ids for g in groups for ids in itertools.combinations(g, 3)):
         cand += [(ids, (34, 33, 33)), (ids, (50, 25, 25)), (ids, (25, 50, 25)), (ids, (25, 25, 50))]
     chosen = []
     for ids, ws in cand:
         ids, ws = norm(ids, ws)
         c = recipe_colour(physical, ids, ws)
         if all(de2000(c, f) >= min_de for f in physical) and all(de2000(c, x["colour"]) >= min_de for x in chosen):
-            chosen.append(_opt(ids, ws, c, 0) | {"colour": c})
+            chosen.append(option(ids, ws, c, 0) | {"colour": c})
     return chosen[:n]
 
 
@@ -216,7 +211,12 @@ if __name__ == "__main__":
     o = best("#F28A27", phys)
     assert o["kind"] == "mix" and set(o["ids"]) == {3, 4}, o  # orange = yellow + red
     assert recipe_colour(phys, (3, 4), (75, 25)) == lerp(phys[2], phys[3], 0.25)  # a pair is the 2-component case
-    assert any(len(x[0]) == 3 for x in mixes(phys)) and any(len(x[0]) == 4 for x in mixes(phys))
+    all4 = mixes(tuple(phys), ((1, 2, 3, 4),))
+    assert any(len(x[0]) == 3 for x in all4) and any(len(x[0]) == 4 for x in all4)
+    assert [layers((100 - b, b)) for b in (50, 45, 40, 30, 25, 10, 60)] == [
+        *((50, 50), (50, 50), (67, 33), (67, 33), (75, 25), (90, 10), (33, 67))
+    ]
+    assert {layers(ws) for ids, ws, _ in all4 if len(ids) == 2} == {ws for ids, ws, _ in all4 if len(ids) == 2}
     brown = best("#7B4A2A", phys)
     print("brown ->", brown)
     assert (

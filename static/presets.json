@@ -111,7 +111,14 @@
   "precise_outer_wall": "0",
   "wipe_tower_extra_rib_length": "8",
   "wipe_tower_wall_type": "rib",
-  "gap_fill_target": "topbottom"
+  "gap_fill_target": "topbottom",
+  "bridge_density": "100%",
+  "internal_solid_infill_pattern": "monotonic",
+  "min_width_top_surface": "300%",
+  "precise_z_height": "0",
+  "preheat_time": "30",
+  "seam_gap": "10%",
+  "wipe_speed": "80%"
  },
  "0.10mm Color Mixing": {
   "bottom_color_penetration_layers": "6",
@@ -226,7 +233,14 @@
   "wipe_tower_extra_rib_length": "8",
   "wipe_tower_wall_type": "rib",
   "gap_fill_target": "topbottom",
-  "inner_wall_acceleration": "4000"
+  "inner_wall_acceleration": "4000",
+  "bridge_density": "100%",
+  "internal_solid_infill_pattern": "monotonic",
+  "min_width_top_surface": "300%",
+  "precise_z_height": "0",
+  "preheat_time": "30",
+  "seam_gap": "10%",
+  "wipe_speed": "80%"
  },
  "0.12mm Standard": {
   "bottom_color_penetration_layers": "6",
@@ -340,7 +354,14 @@
   "precise_outer_wall": "0",
   "wipe_tower_extra_rib_length": "8",
   "wipe_tower_wall_type": "rib",
-  "gap_fill_target": "topbottom"
+  "gap_fill_target": "topbottom",
+  "bridge_density": "100%",
+  "internal_solid_infill_pattern": "monotonic",
+  "min_width_top_surface": "300%",
+  "precise_z_height": "0",
+  "preheat_time": "30",
+  "seam_gap": "10%",
+  "wipe_speed": "80%"
  },
  "0.16mm Standard": {
   "bottom_color_penetration_layers": "4",
@@ -454,7 +475,14 @@
   "precise_outer_wall": "0",
   "wipe_tower_extra_rib_length": "8",
   "wipe_tower_wall_type": "rib",
-  "gap_fill_target": "topbottom"
+  "gap_fill_target": "topbottom",
+  "bridge_density": "100%",
+  "internal_solid_infill_pattern": "monotonic",
+  "min_width_top_surface": "300%",
+  "precise_z_height": "0",
+  "preheat_time": "30",
+  "seam_gap": "10%",
+  "wipe_speed": "80%"
  },
  "0.20mm High Quality": {
   "bottom_color_penetration_layers": "3",
@@ -811,7 +839,14 @@
   "precise_outer_wall": "0",
   "wipe_tower_extra_rib_length": "8",
   "wipe_tower_wall_type": "rib",
-  "gap_fill_target": "topbottom"
+  "gap_fill_target": "topbottom",
+  "bridge_density": "100%",
+  "internal_solid_infill_pattern": "monotonic",
+  "min_width_top_surface": "300%",
+  "precise_z_height": "0",
+  "preheat_time": "30",
+  "seam_gap": "10%",
+  "wipe_speed": "80%"
  },
  "0.28mm Standard": {
   "bottom_color_penetration_layers": "3",
@@ -925,6 +960,13 @@
   "precise_outer_wall": "0",
   "wipe_tower_extra_rib_length": "8",
   "wipe_tower_wall_type": "rib",
-  "gap_fill_target": "topbottom"
+  "gap_fill_target": "topbottom",
+  "bridge_density": "100%",
+  "internal_solid_infill_pattern": "monotonic",
+  "min_width_top_surface": "300%",
+  "precise_z_height": "0",
+  "preheat_time": "30",
+  "seam_gap": "10%",
+  "wipe_speed": "80%"
  }
 }

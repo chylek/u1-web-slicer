@@ -2,6 +2,7 @@
 Used by server.py (REST + SSE) and, via HTTP, by mcp_server.py.
 Object = {id, gid, name, m:[12] (3MF row-vector matrix), ext:[per part], cfg:{per-object overrides}}."""
 
+import collections
 import contextlib
 import copy
 import itertools
@@ -24,24 +25,35 @@ import threemf
 GAP = 6  # mm: default object spacing; also the least clearance around the prime tower
 
 
-def parse_mix_row(row):
-    """Orca mixed_filament_definitions row -> normalized (ids, weights). Pairs: 'a,b,en,custom,pctB'; 3+ components
-    carry 'g<ids>' (compact digits or '/'-separated) and 'w<w1/w2/..>' tokens
-    (MixedFilament.cpp parse_row_definition)."""
-    t = row.split(",")
-    a, b = int(t[0]), int(t[1])
-    pct = int(t[4] if len(t) > 4 else t[3])
-    g = next((x[1:] for x in t[5:] if x[:1] in "gG" and len(x) > 1), "")
-    w = next((x[1:] for x in t[5:] if x[:1] in "wW" and len(x) > 1), "")
-    ids = [int(x) for x in (g.strip("/").split("/") if "/" in g else list(g))] if g else []
+def parse_mix_row(row, exact=False):
+    """Orca mixed_filament_definitions row -> normalized (ids, weights), as MixedFilament.cpp parse_row_definition reads
+    it; ValueError for a row that Orca skips. Pairs: 'a,b,en,custom,pctB', printed in whole layers (colormix.layers;
+    exact: Subdivide Mix Layer is on, it prints any share); 3+ components carry 'g<ids>' (compact digits or
+    '/'-separated) and 'w<w1/w2/..>' tokens; a hand-made layer pattern looks like '1233' (1 = a, 2 = b, [12] = 12)"""
+    t = [x.strip() for x in row.split(",")]
+    a, b, *more = (int(x) for x in t[:5])
+    if len(more) < 2 or min(a, b) < 1 or a == b:
+        raise ValueError(f"bad mix '{row}'")
+    pct, rest = min(100, max(0, more[-1])), t[5:]
+    of = lambda c: next((x[1:] for x in rest if x[:1].lower() == c and len(x) > 1), "")
+    pattern = "".join(x for i, x in enumerate(rest) if re.match(r"[\d\[]", x) and (i or x not in ("0", "1")))
+    if re.fullmatch(r"([1-9]|\[[1-9]\d?\])+", pattern):  # ponytail: one share for all walls ("12,13" differs per wall)
+        n = collections.Counter(int(x.strip("[]")) for x in re.findall(r"\d|\[\d+\]", pattern))
+        n = {{1: a, 2: b}.get(i, i): k for i, k in n.items()}
+        n = n if len(n) > 1 else {a: 0, b: 0} | n
+        return colormix.norm(list(n), list(n.values()))
+    g, w = of("g"), of("w")
+    ids = [int(x) for x in (g.strip("/").split("/") if "/" in g else g)] if g else []
     if len(ids) >= 3:
-        ws = [int(x) for x in w.split("/")] if w else [1] * len(ids)
-        return colormix.norm(ids, ws)
-    r = next((x[1:].split("/") for x in t[5:] if x[:1] in "rR" and x.count("/") == 2), None)
-    if r and r[0] == "1":  # Z gradient 'r1/<A share at bottom>/<A share at top>' (fractions of the pair a,b)
+        ws = [int(x) for x in w.split("/")] if re.fullmatch(r"\d+(/\d+)*", w) else []
+        return colormix.norm(ids, ws if len(ws) == len(ids) and any(ws) else [1] * len(ids))
+    r = re.fullmatch(r"1/(0?\.\d+)/(0?\.\d+)", of("r"))
+    if r:  # Z gradient 'r1/<A share at bottom>/<A share at top>' (fractions of the pair a,b)
         s, e = round(100 * float(r[1])), round(100 * float(r[2]))
-        return (a, b), (s, 100 - s), (s, e)  # 3rd item: gradient (A% bottom, A% top); ws = bottom split
-    return colormix.norm((a, b), (100 - pct, pct))
+        if abs(s - e) >= 5:  # less is no gradient for Orca
+            return (a, b), (s, 100 - s), (s, e)  # 3rd item: gradient (A% bottom, A% top); ws = bottom split
+    ws = (100 - pct, pct)
+    return colormix.norm((a, b), ws if exact else colormix.layers(ws))
 
 
 def encode_mix(ids, weights, grad=None):
@@ -56,11 +68,42 @@ def encode_mix(ids, weights, grad=None):
     return f"{ids[0]},{ids[1]},1,1,{pct},0,g{g},w{'/'.join(map(str, ws))},m0"  # m0 = layer cycle (Orca's choice for 3+)
 
 
+def enabled_mixes(mix):
+    """the rows that have a filament number: not the switched off or deleted ones"""
+    return [x for x in mix.split(";") if x and x.split(",")[2:3] != ["0"] and "d1" not in x.split(",")]
+
+
+def known_mixes(mix, n):
+    """a project's mixed_filament_definitions without the rows that Orca skips with n filaments. Orca's own automatic
+    rows (custom = 0) become custom: its CLI has no automatic ones, a part on such a mix came out in filament 1"""
+    out = []
+    for t in (x.split(",") for x in mix.split(";") if x):
+        try:
+            if max(*parse_mix_row(",".join(t))[0], int(t[0]), int(t[1])) > n:
+                continue
+        except ValueError:
+            continue
+        out.append(",".join(t[:3] + ["1"] + t[4:] if len(t) > 4 else t))
+    return ";".join(out)
+
+
 def opt_recipe(o):
-    """mix option (ids/weights or a/b/pct) -> normalized recipe"""
+    """mix option (ids/weights or a/b/pct, gradient) -> normalized recipe"""
+    if o.get("gradient"):
+        s, e = o["gradient"]
+        return tuple(o["ids"]), (s, 100 - s), (s, e)
     if o.get("ids"):
         return colormix.norm(o["ids"], o["weights"])
     return colormix.norm((int(o["a"]), int(o["b"])), (100 - int(o.get("pct", 50)), int(o.get("pct", 50))))
+
+
+def may_mix(fils):
+    """the slots of filaments [{type, loaded?}] that may be mixed with each other: loaded, of one material"""
+    by = {}
+    for i, f in enumerate(fils, 1):
+        if f.get("loaded") is not False:
+            by.setdefault(f.get("type"), []).append(i)
+    return list(by.values())
 
 
 def write_file(p, data):
@@ -124,7 +167,11 @@ class GeoStore(dict):
         if not geo.get("shape"):
             geo["shape"] = uuid.uuid4().hex[:10]
         sid = geo["shape"]
-        shape = [{"verts": p["verts"], "tris": p["tris"], "type": p.get("type", "normal_part")} for p in geo["parts"]]
+        shape = [
+            {"verts": p["verts"], "tris": p["tris"], "type": p.get("type", "normal_part")}
+            | ({"marks": p["marks"]} if p.get("marks") else {})
+            for p in geo["parts"]
+        ]
         sp = self.d / f"s-{sid}.pkl"
         if not sp.exists():
             write_file(sp, pickle.dumps(shape))
@@ -146,9 +193,13 @@ class GeoStore(dict):
         )
 
 
-PRESETS = json.loads(
-    (Path(__file__).parent / "static/presets.json").read_text()
-)  # Orca U1 0.4 process presets (gen_presets.py)
+# Orca U1 0.4 process presets (gen_presets.py). They leave out what they don't change; that has the value of the U1 base
+# project, a plain "0.20mm Standard", or a setting of the user would survive the switch to a profile
+_BASE = json.loads(threemf.BASE)
+PRESETS = {
+    n: {k: threemf.scalar(_BASE[k]) for k in sorted(threemf.SETTINGS)} | v
+    for n, v in json.loads((Path(__file__).parent / "static/presets.json").read_text()).items()
+}
 NO_PROFILE = {
     k for k in threemf.SETTINGS if k.endswith("_filament")
 }  # filament/colour assignments stay with the project
@@ -201,6 +252,13 @@ def merge_settings(cur, new):
             cur[k] = v
 
 
+def same_value(a, b):
+    try:
+        return float(a) == float(b)
+    except ValueError:
+        return str(a) == str(b)
+
+
 def set_filament_values(cfg, i, vals):
     """slot i (0-based): every flow variant of a key gets the same value"""
     cfg = dict(cfg)
@@ -235,12 +293,13 @@ def slot_values(cfg, i):
 
 def match_preset(type_, vendor="", sub=""):
     """best U1 preset for what the printer reports (type PLA/TPU..., vendor, sub_type) or None"""
-    c = [
-        (2 * (v["filament_vendor"][0] == vendor) + bool(sub and sub.lower() in n.lower()), -len(n), n)
-        for n, v in FILAMENTS.items()
-        if v["filament_type"][0] == type_
-    ]
-    return max(c)[2] if c else None
+
+    def rank(n, v):
+        mine = v["filament_vendor"][0] == vendor
+        word = sub or ("Basic" if mine else "")  # a Snapmaker PLA without a name of its own is no "PLA Wood"
+        return 2 * mine + bool(word and word.lower() in n.lower()), -len(n), n
+
+    return max((rank(n, v) for n, v in FILAMENTS.items() if v["filament_type"][0] == type_), default=[None])[-1]
 
 
 class Session:
@@ -311,6 +370,7 @@ class Session:
         st = json.loads(text)
         cfg = self._get_cfg(st["cfg_id"])
         st["bed"] = threemf.bed(cfg)
+        st["mix"] = known_mixes(st["mix"], len(st["filaments"]))
         st.setdefault("locks", {})
         w = st["wipe"]
         if "fps" not in w and st.get("plates", 1) == 1:  # before 0.6 one measured footprint served every plate
@@ -488,21 +548,28 @@ class Session:
     def _rebase_u1(self):
         """A project imported from another slicer/printer (e.g. Bambu X1C) keeps that machine's settings: a U1 profile
         layered on top shows everything as modified and Orca rejects the mix (-51). Swap in the U1 base config,
-        keeping the filament count, colours and materials (re-matched to U1 presets)."""
+        keeping the filament count, colours and materials (re-matched to U1 presets) and what the user has set here
+        since. -> materials that have no preset here, as messages"""
         if self.cfg.get("printer_model") == "Snapmaker U1":
-            return
-        cfg = threemf.fit_flush(threemf.resize_slots(json.loads(threemf.BASE), len(self.st["filaments"])))
-        cfg = dict(cfg, filament_colour=[f["colour"] for f in self.st["filaments"]])
-        for i, f in enumerate(self.st["filaments"]):
-            p = f.get("preset") if f.get("preset") in FILAMENTS else match_preset(f["type"])
+            return []
+        fils, known, mine, notes = self.st["filaments"], self.fil_presets(), self.my_changes(), []
+        self.cfg = threemf.fit_flush(threemf.resize_slots(json.loads(threemf.BASE), len(fils)))
+        self._put_colours([])
+        for i, f in enumerate(fils):
+            own, t = f.get("own") or {}, f["type"]
+            # ABS-GF without a preset of its own is closer to ABS than to the PLA of the base project
+            p = f.get("preset") if f.get("preset") in known else match_preset(t) or match_preset(t.split("-")[0])
             if p:
-                cfg = filament_preset(cfg, i, p)
-                f.update(type=cfg["filament_type"][i], preset=p)
-        self.cfg = cfg
-        self.st["cfg_id"] = self._put_cfg(cfg)
-        self.st["bed"] = threemf.bed(cfg)
-        self.st["settings"] = {k: threemf.scalar(cfg[k]) for k in threemf.SETTINGS if k in cfg}
-        self.st["overrides"] = {}
+                self._put_preset(i, p)
+            if own:
+                self._put_values(i, own)
+            f.update(type=self.cfg["filament_type"][i], preset=self.cfg["filament_settings_id"][i])
+            if f["type"] != t:
+                notes.append(f"filament {i + 1}: there is no U1 preset for {t}, it has {f['preset']} now")
+        self.st["bed"] = threemf.bed(self.cfg)
+        base = self.st["settings"] = {k: threemf.scalar(self.cfg[k]) for k in threemf.SETTINGS if k in self.cfg}
+        self.st["overrides"] = {k: v for k, v in mine.items() if k in base and v != str(base[k])}
+        return notes
 
     def my_changes(self):
         """{key: value} the user changed on top of the applied profile (or of the project, with no profile): edits,
@@ -554,6 +621,7 @@ class Session:
                 for o in self.st["objects"]
             ]
             s["filaments"] = self.fil_info()
+            s["mix"] = ";".join(encode_mix(*r) for r in self.mix_rows())  # with the shares they print with
             s["mix_colours"] = self.mix_colours()
             cur = self._cursor()
             s["can_undo"] = bool(self.db.execute("select 1 from hist where id < ?", (cur,)).fetchone())
@@ -633,7 +701,7 @@ class Session:
 
     # ---------- loading
     def load_scene(self, ui, geos, name, path=None):
-        """path = the project's own file in the models folder: Save may write it without asking"""
+        """path = the project's own file in the models folder: Save may write it without asking. -> warnings"""
         tag = uuid.uuid4().hex[:6]  # gids must be unique across loads: browsers cache geometry by gid
         for g, v in geos.items():
             self._put_geo(f"{tag}{g}", v)
@@ -657,7 +725,7 @@ class Session:
                     **({"role": o["role"]} if o.get("role") else {}),
                 }
             )
-        w = ui["wipe"]
+        w, warn = ui["wipe"], ui.get("warnings", [])
         w["fp"] = [-6, 37, -6, 37]  # shown until a plate needs a tower, see tower()
         self.st = {
             "gap": self.gap() if self.st else GAP,
@@ -669,7 +737,7 @@ class Session:
             "bed": ui["bed"],
             "filaments": ui["filaments"],
             "wipe": w,
-            "mix": ui.get("mix", ""),
+            "mix": known_mixes(ui.get("mix", ""), len(ui["filaments"])),
             "settings": ui["settings"],
             "overrides": {},
             "objects": objs,
@@ -678,17 +746,47 @@ class Session:
             "plates": max([ui.get("plates", 1)] + [o["plate"] for o in objs]),
             "cfg_id": self._put_cfg(self.cfg),
         }
+        self._find_changes()
+        top = len(ui["filaments"]) + len(self.mixes())
+        if none := sorted(i for i in self.used_filaments() if i > top):
+            self._remap(objs, lambda e: e if e <= top else 1)
+            warn.append(
+                f"Filament {', '.join(map(str, none))} does not exist in this file: what used it has filament 1"
+            )
         self.fix_wipe()
         self._commit(label=f"open {name}")
         self.geos.keep({o["gid"] for o in objs}, shapes=False)
+        return warn
+
+    def _find_changes(self):
+        """a U1 project that names one of our profiles: what differs from the profile are the user's own changes, to be
+        shown as such and to go away when the profile is applied again"""
+        st, cfg, name = self.st, dict(self.cfg), self.profile_status()[0]
+        vals = PRESETS.get(name) or self._profiles()["global"].get(name)
+        if not vals or cfg.get("printer_model") != "Snapmaker U1":
+            return
+        one = lambda k: not isinstance(cfg[k], list) or len(set(cfg[k])) == 1  # not a value of its own per nozzle
+        now = {k: str(v) for k, v in st["settings"].items() if k not in NO_PROFILE and one(k)}
+        differ = lambda vals: {k: str(v) for k, v in vals.items() if k in now and not same_value(now[k], v)}
+        new = differ(vals)
+        if name in PRESETS and len(new) >= 10:  # until 2026-12 a save named the profile the project came with
+            near = min(PRESETS, key=lambda n: len(differ(PRESETS[n])))
+            if 2 * len(differ(PRESETS[near])) <= len(new):
+                new = differ(PRESETS[near])
+                st.update(profile=near, profile_ov={})
+        for k, v in new.items():
+            st["overrides"][k], st["settings"][k] = now[k], v
+            cfg[k] = [v] * len(cfg[k]) if isinstance(cfg[k], list) else v
+        self._use_cfg(cfg)
 
     def open(self, data, name, path=None):
+        """-> warnings: what of the file could not be kept"""
         with self._edit():
             try:
                 ui, geos = threemf.parse(data)
             except Exception as e:
                 raise ValueError(f"{name} could not be opened ({str(e) or type(e).__name__})") from e
-            self.load_scene(ui, geos, name, path)
+            return self.load_scene(ui, geos, name, path)
 
     def new(self):
         with self._edit():
@@ -697,20 +795,21 @@ class Session:
     def add(self, data, name, plate=None, files=None):
         """STL or 3MF (or `files` = [(data, name), ...] in one undo step) -> new objects, then arrange.
         A file that fails to parse is skipped and listed in self.add_skipped as (name, reason) when there are
-        several."""
+        several. self.add_warnings: what of the files could not be kept"""
         with self._edit():
             files = files or [(data, name)]
             plate = self._plate(plate or 1, new=True)
-            ids, notes, self.add_skipped = [], [], []
+            ids, notes, self.add_skipped, self.add_warnings = [], [], [], []
             for d, n in files:
                 try:
                     with self._edit():
-                        a, note = self._add_one(d, n, plate)
+                        a, note, warn = self._add_one(d, n, plate)
                 except Exception as e:
                     if len(files) == 1:
                         raise ValueError(f"{n} could not be read ({str(e) or type(e).__name__})") from e
                     self.add_skipped.append((n, "broken or empty model, could not be read"))
                     continue
+                self.add_warnings += warn if len(files) == 1 else [f"{n}: {w}" for w in warn]
                 ids += [o["id"] for o in a]
                 if note:
                     notes.append(note if len(files) == 1 else f"{n}: {note}")
@@ -728,46 +827,38 @@ class Session:
             return ids
 
     def _add_one(self, data, name, plate):
+        """-> (new objects, how the file's colours were mapped, warnings)"""
         if name.lower().endswith(".stl"):
             gid = "x" + uuid.uuid4().hex[:6]
             self._put_geo(gid, threemf.load_stl(data, Path(name).stem))
-            new = [(gid, Path(name).stem, [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0], [1], {}, None)]
-        else:
-            ui, geos = threemf.parse(data)
-            file_pal = [f["colour"] for f in ui["filaments"]]
-            fr = [parse_mix_row(x) for x in (ui.get("mix") or "").split(";") if x and x.split(",")[2:3] != ["0"]]
-            file_pal += [colormix.recipe_colour(file_pal, ids, ws) for ids, ws, *_ in fr]
-            ren = {g: "x" + uuid.uuid4().hex[:6] for g in geos}
-            for g, v in geos.items():
-                self._put_geo(ren[g], v)
-            new = [
-                (ren[o["gid"]], o["name"], o["m"], [p["extruder"] for p in o["parts"]], o.get("cfg", {}), o.get("role"))
-                for o in ui["objects"]
-            ]
-        added = []
-        for gid, nm, m, ext, cfg, role in new:
-            o = self._new_obj(gid, nm, m, ext, cfg)
+            o = self._new_obj(gid, Path(name).stem, [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0], [1], {})
             o["plate"] = plate
-            if role:
-                o["role"] = role
+            self.drop(o)
+            return [o], None, []
+        ui, geos = threemf.parse(data)
+        ren = {g: "x" + uuid.uuid4().hex[:6] for g in geos}
+        for g, v in geos.items():
+            self._put_geo(ren[g], v)
+        added = []
+        for q in ui["objects"]:
+            o = self._new_obj(ren[q["gid"]], q["name"], q["m"], [p["extruder"] for p in q["parts"]], q["cfg"])
+            o.update(plate=plate, pcfg=q["pcfg"], **({"role": q["role"]} if q["role"] else {}))
             self.drop(o)
             added.append(o)
-        if name.lower().endswith(".stl"):
-            return added, None
         # map the file's own colours onto this project's filaments (+ mixes)
-        phys = [f["colour"] for f in self.st["filaments"]]
-        rows = self.mix_rows()
-        new_id = {}
-        notes = []
-        for i in sorted(self.used_ids(added)):
-            if i > len(file_pal):
-                continue
-            bo = colormix.best(file_pal[i - 1], phys)
-            new_id[i] = bo["ext"] if bo["kind"] == "phys" else self._mix_id(rows, opt_recipe(bo))
-            notes.append(f"{file_pal[i - 1]}→{new_id[i]} (ΔE {bo['de']})")
-        self.st["mix"] = ";".join(encode_mix(*r_) for r_ in rows)
-        self._remap(added, lambda e: new_id.get(e, 1))
-        return added, ", ".join(notes)
+        new, notes = {}, []
+        if ui["colours"]:
+            exact = str(ui["settings"].get("dithering_local_z_mode")) == "1"
+            mixes = enabled_mixes(known_mixes(ui["mix"], len(ui["filaments"])))
+            rows = [parse_mix_row(x, exact) for x in mixes]
+            pal = [f["colour"] for f in ui["filaments"]] + self.mix_colours(ui["filaments"], rows)
+            for i in sorted({*self.used_ids(added), *(v for *_, v in self._filament_settings(added))}):
+                if i <= len(pal):
+                    best = self._options(pal, rows, i, self.st["filaments"])[0]
+                    new[i] = self._option_id(best)
+                    notes.append(f"{pal[i - 1]}→{new[i]} (ΔE {best['de']})")
+        self._remap(added, lambda e: new.get(e, 1))
+        return added, ", ".join(notes), ui["warnings"]
 
     def _new_obj(self, gid, name, m, ext, cfg):
         self.st["next"] += 1
@@ -1519,6 +1610,16 @@ class Session:
         hit = lambda q: all(q[i] < b[i + 1] and q[i + 1] > b[i] for i in (0, 2, 4))
         return [mo for mo in mods if mo.get("plate", 1) == o.get("plate", 1) and hit(self.bbox(mo))]
 
+    def _features(self, o):
+        """the filaments that object o, or else the project, sets for walls or infill -> {key: filament}. Orca reads
+        them from the part: the filament we write with every part beats the same setting of the object or the project"""
+        out = {}
+        for k in ("wall_filament", "sparse_infill_filament", "solid_infill_filament"):
+            own, all_ = int(o["cfg"].get(k) or 0), int(threemf.scalar(self._settings().get(k)) or 0)
+            if own or all_ > 1:  # the project's 1 is Orca's default: the part's own filament
+                out[k] = str(own or all_)
+        return out
+
     def printed_filaments(self, objs):
         """the filaments (physical and mix) that Orca prints these objects with -> (all of them, those its CLI counts).
         ponytail: a modifier or a support filament counts even when the model leaves it nothing to print"""
@@ -1527,6 +1628,7 @@ class Session:
         for o in objs:
             if o.get("role"):
                 continue
+            of, solid = self._features(o), o["ext"][0]
             vols = [*zip(self.geos[o["gid"]]["parts"], o["ext"], self.pcfg(o))]
             for mo in self._inside(o, mods):
                 vols += [(dict(p, paint=None), e, mo["cfg"]) for p, e in zip(self.geos[mo["gid"]]["parts"], mo["ext"])]
@@ -1537,8 +1639,8 @@ class Session:
                 counted |= states - {0}
                 if 0 in states:  # not painted all over
                     counted.add(e or 1)
-                    # each feature can have a filament of its own. Orca reads that from the part: the filament we write
-                    # with every part beats the same setting of the object or the project
+                    # each feature can have a filament of its own, see _merged
+                    c = {**of, **c} if e == solid or p.get("type", "normal_part") == "normal_part" else c
                     used |= {
                         int(c.get(f"{x}_filament") or 0) or e or 1 for x in ("wall", "sparse_infill", "solid_infill")
                     }
@@ -1547,6 +1649,17 @@ class Session:
                 sup = {int(v.get(k) or 0) for k in ("support_filament", "support_interface_filament")}
                 counted |= {i for i in sup if 0 < i <= n}
         return used | counted, counted
+
+    def too_many(self, p):
+        """the objects of plate p that print with a filament the U1 has no tool for, as messages"""
+        n, rows, out = len(self.st["filaments"]), self.mix_rows(), []
+        mods = [o for o in self.on_plate(p) if o.get("role")]
+        for o in self._printed(p):
+            used, _ = self.printed_filaments([o, *mods])
+            used = {x for e in used for x in (rows[e - n - 1][0] if n < e <= n + len(rows) else (e,))}
+            if used := sorted(e for e in used if e > 4):
+                out.append(f"{o['name']} uses filament {', '.join(map(str, used))}")
+        return out
 
     def tower(self, p, objs=None):
         """will Orca print a prime tower on plate p (with `objs` on it)? None, or where it ends up around its position:
@@ -1771,16 +1884,43 @@ class Session:
             raise ValueError(f"unknown filament preset '{name}'")
         cfg = filament_preset(self.cfg, i, fp[name])
         self._use_cfg(cfg)
-        self.st["filaments"][i].update(type=cfg["filament_type"][i], preset=name)
+        self.st["filaments"][i].update(type=cfg["filament_type"][i], preset=name, own={})
         first = sum(map(int, cfg["filament_flow_step_size"][:i]))  # flow variants are interleaved
         return f"{name} ({cfg['nozzle_temperature'][first]} °C)"
 
     def _put_values(self, i, vals):
+        """a bed temperature counts for every plate type and the first layer, unless vals says otherwise"""
+        if vals.get("hot_plate_temp") is not None:
+            beds = [k for k in self.cfg if k.endswith(("plate_temp", "plate_temp_initial_layer"))]
+            vals = {k: vals["hot_plate_temp"] for k in beds} | vals
         cfg = set_filament_values(self.cfg, i, vals)
         self._use_cfg(cfg)
-        self.st["filaments"][i]["type"] = cfg["filament_type"][i]
-        now = slot_values(cfg, i)
+        f, now = self.st["filaments"][i], slot_values(cfg, i)
+        f["type"] = cfg["filament_type"][i]
+        f["own"] = (f.get("own") or {}) | {k: now[k][0] for k in vals}  # kept by _rebase_u1
         return ", ".join(f"{k} = {now[k][0]}" for k in vals if "plate_temp" not in k or k == "hot_plate_temp")
+
+    def _put_spools(self, fs):
+        """the printer's spools [{colour, type?, vendor?, sub_type?, loaded?}] into the first slots; an empty head
+        changes nothing. Another material loads its preset, and so does a spool that says which one it is (RFID:
+        Snapmaker, PLA Silk); a preset of the user's own for the right material stays. -> what changed"""
+        out, stem = [], lambda n: (n or "").split(" @")[0]
+        own = {stem(n): v["filament_vendor"][0] for n, v in FILAMENTS.items()}
+        self._put_colours([f.get("colour") if f.get("loaded") is not False else None for f in fs])
+        for i, f in enumerate(fs):
+            t, vendor, sub = f.get("type"), f.get("vendor") or "", f.get("sub_type") or ""
+            if not t or f.get("loaded") is False:
+                continue
+            p, cur = match_preset(t, vendor, sub), self.st["filaments"][i]
+            if t == cur["type"]:
+                was = own.get(stem(cur.get("preset")))
+                told = sub and sub.lower() in (p or "").lower() or own.get(stem(p)) == vendor not in ("Generic", was)
+                if not was or not told or stem(p) == stem(cur["preset"]):
+                    continue
+            if p:
+                self._put_preset(i, p)
+            out.append(f"{i + 1} → {p}" if p else f"{i + 1}: no U1 preset for {t}")
+        return out
 
     def op(self, r):
         """one edit = one undo step; when it raises, nothing at all has changed"""
@@ -1879,7 +2019,7 @@ class Session:
                     raise KeyError(f"no {kind} profile '{name}'")
                 vals = {k: str(v) for k, v in vals.items() if k not in NO_PROFILE}
                 if kind == "global":  # replaces the project-level overrides
-                    self._rebase_u1()
+                    notes = self._rebase_u1()
                     self.st["overrides"] = {
                         k: v for k, v in vals.items() if k in threemf.SETTINGS and v != str(self.st["settings"].get(k))
                     }
@@ -1894,6 +2034,7 @@ class Session:
                     self._label = f"profile · {name}"
                     kept = len([a for a in r.get("keep") or [] if a in mine])
                     msg = f"profile '{name}' applied" + (f", {kept} of your changes kept" if kept else "")
+                    msg = "; ".join([msg, *notes])
                 else:  # merges into the object's own settings
                     o = self.obj(r["id"])
                     vals = {k: v for k, v in vals.items() if k in threemf.OBJ_SETTINGS}
@@ -1912,58 +2053,52 @@ class Session:
             elif (
                 k == "apply_colour_map"
             ):  # recolour the scene onto a palette: {filaments: [{colour, type}], map: {old_id: option}}
-                n = len(self.st["filaments"])
+                n = old = len(self.st["filaments"])
                 fs = r["filaments"]
-                if len(fs) < n:  # project has extra slots (e.g. from an earlier map): keep them as they are
-                    fs = list(fs) + [{"colour": f["colour"]} for f in self.st["filaments"][len(fs) :]]
                 if len(fs) > n:  # e.g. a 2-colour project mapped onto the printer's 4 slots: add slots first
                     if self.mixes():  # mix ids sit after the physical ids and would shift
                         raise ValueError(f"project has {n} filaments and mixes, got {len(fs)}")
                     self.cfg = threemf.resize_slots(self.cfg, len(fs))
                     self.st["filaments"] += [dict(self.st["filaments"][-1]) for _ in range(len(fs) - n)]
                     n = len(fs)
-                rows, new = [], {}
-                for old, opt in r["map"].items():
-                    if opt["kind"] == "phys":
-                        new[int(old)] = self._filament(opt["ext"], mixes=False)
-                    else:
-                        rec = opt_recipe(opt)
-                        for x in rec[0]:
-                            self._filament(x, mixes=False)
-                        new[int(old)] = self._mix_id(rows, rec)
-                self._put_colours([f["colour"] for f in fs])
-                self.st["mix"] = ";".join(encode_mix(*r_) for r_ in rows)
-                self._remap(self.st["objects"], lambda e: new.get(e, e if e <= n else 1))
-                msg = f"colours mapped: {len(new)} model colours -> {n} filaments" + (
-                    f" + {len(rows)} mixes" if rows else ""
+                pal, faded = self.palette_colours(), {n + 1 + i for i, x in enumerate(self.mix_rows()) if len(x) > 2}
+                opts = {int(i): opt for i, opt in r["map"].items()}
+                changed = self._put_spools(fs)  # fewer than the project has: its other slots stay as they are
+                also = [v for *_, v in self._filament_settings(self.st["objects"], project=True)]
+                for i in {*also} - {*opts}:  # e.g. a filament that only prints the supports
+                    if i <= len(pal):
+                        opts[i] = self._options(pal, (), i, fs)[0]
+                self._put_mixes([])
+                for opt in opts.values():
+                    for x in [opt["ext"]] if opt["kind"] == "phys" else opt_recipe(opt)[0]:
+                        if self._filament(x, mixes=False) <= len(fs) and fs[x - 1].get("loaded") is False:
+                            raise ValueError(f"filament {x} is not loaded in the printer")
+                new = {i: self._option_id(opt) for i, opt in opts.items()}
+                self._remap(self.st["objects"], lambda e: new.get(e, e if e <= old else 1))
+                flat = [str(i) for i in faded & {*new} if not opts[i].get("gradient")]
+                msg = f"colours mapped: {len(r['map'])} model colours -> {n} filaments" + (
+                    f" + {len(self.mixes())} mixes" if self.mixes() else ""
                 )
-            elif k == "set_filaments":  # e.g. synced from the printer's RFID: [{colour, type?}] per physical filament
+                msg += f"; the colour fade of filament {', '.join(flat)} became one flat colour" if flat else ""
+                msg += "; material changed: " + "; ".join(changed) if changed else ""
+            elif k == "set_filaments":  # synced from the printer's RFID: [{colour, type?, vendor?, sub_type?, loaded?}]
                 fs = r["filaments"]
                 n = len(self.st["filaments"])
                 if len(fs) != n:
                     raise ValueError(f"project has {n} filaments, got {len(fs)}")
-                warn = []
-                self._put_colours([f.get("colour") for f in fs])
-                for i, f in enumerate(fs):  # different material loaded -> switch that slot's preset
-                    if f.get("type") and f["type"] != self.st["filaments"][i]["type"]:
-                        p = match_preset(f["type"], f.get("vendor", ""), f.get("sub_type", ""))
-                        if p:
-                            self._put_preset(i, p)
-                            warn.append(f"{i + 1} → {p}")
-                        else:
-                            warn.append(f"{i + 1}: no U1 preset for {f['type']}")
-                msg = "colours synced" + (" — material changed: " + "; ".join(warn) if warn else "")
+                changed = self._put_spools(fs)
+                msg = "colours synced" + (" — material changed: " + "; ".join(changed) if changed else "")
             elif k == "rebase_u1":  # project from another printer (Bambu...): Orca rejects it with -51 on the U1
-                was = self.cfg.get("printer_model")
-                self._rebase_u1()
+                was, notes = self.cfg.get("printer_model"), self._rebase_u1()
+                kept = len(self.st["overrides"])
+                kept = f", except the {kept} you have changed here" if kept else ""
                 msg = (
-                    f"converted from {was} to U1 settings (print settings reset to the U1 defaults, colours kept)"
-                    if was != self.cfg.get("printer_model")
-                    else "already U1"
+                    f"converted from {was} to U1 settings (print settings reset to the U1 defaults{kept}, colours kept)"
                 )
-            elif k == "set_filament_count":  # {count: 1-4}; new slots clone the last one, removed ones fall back to 1
+                msg = "; ".join([msg, *notes]) if was != self.cfg.get("printer_model") else "already U1"
+            elif k == "set_filament_count":  # {count: 1-4, or fewer than now}; new slots clone the last one
                 m, n = self._int(r["count"], "count"), len(self.st["filaments"])
-                if not 1 <= m <= 4:
+                if not 1 <= m <= max(4, n):  # a Bambu project may have more: they can be taken off one by one
                     raise ValueError("the U1 has 1-4 filament slots")
                 if m != n:
                     if self.mixes():
@@ -1973,6 +2108,11 @@ class Session:
                         self.st["filaments"] += [dict(self.st["filaments"][-1]) for _ in range(m - n)]
                     else:
                         del self.st["filaments"][m:]
+                        for d, key, v in self._filament_settings(self.st["objects"], project=True):
+                            if v > m:  # back to the model's own filament
+                                d.pop(key, None)
+                                if d is self.st["overrides"]:
+                                    d[key] = "0" if key.startswith("support") else "1"
                         self._remap(self.st["objects"], lambda e: e if e <= m else 1)
                     self._put_colours([])
                 msg = f"{m} filaments"
@@ -2016,7 +2156,7 @@ class Session:
                 objs = [self.obj(r["id"])] if r.get("id") else self.st["objects"]
                 if a not in self.used_ids(objs):
                     raise ValueError(f"filament {a} is not used" + (" by this object" if r.get("id") else ""))
-                self._remap(objs, lambda e: b if e == a else e)
+                self._remap(objs, lambda e: b if e == a else e, settings=False)
                 msg = f"colour {a} -> {b}"
             elif k == "set_ext":
                 o = self.obj(r["id"])
@@ -2391,23 +2531,25 @@ class Session:
                     or min(ws) <= 0
                 ):
                     raise ValueError("a mix needs 2-4 different physical filaments with positive weights")
-                rec = colormix.norm(ids, ws)
+                asked = colormix.norm(ids, ws)
                 if r.get("gradient"):  # [A% at bottom, A% at top]; A = ids[0]
                     gs, ge = (int(x) for x in r["gradient"])
                     if len(ids) != 2 or not (1 <= gs <= 99 and 1 <= ge <= 99) or abs(gs - ge) < 5:
                         raise ValueError("a gradient needs 2 filaments and start/end A% in 1-99, at least 5 apart")
-                    rec = ((ids[0], ids[1]), (gs, 100 - gs), (gs, ge))
-                rows = self.mix_rows()
-                if rec in rows:
-                    return {
-                        "ok": True,
-                        "rev": self.rev,
-                        "msg": f"already there as filament {n + 1 + rows.index(rec)}",
-                        "id": n + 1 + rows.index(rec),
-                    }
-                self.st["mix"] = ";".join(filter(None, [self.st["mix"], encode_mix(*rec)]))
-                out["id"] = n + len(self.mixes())
-                msg = f"mix = filament {out['id']}"
+                    asked = ((ids[0], ids[1]), (gs, 100 - gs), (gs, ge))
+                rec, note = self._as_printed(asked), ""
+                if rec != asked:
+                    note = (
+                        f" (prints {rec[1][0]}/{rec[1][1]} %: two filaments alternate in whole layers, 1:1, 2:1, 3:1 …)"
+                    )
+                if rec in self.mix_rows():
+                    out["id"] = self._mix_id(rec)
+                    return {"ok": True, "rev": self.rev, "msg": f"already there as filament {out['id']}{note}", **out}
+                out["id"] = self._mix_id(rec)
+                if r.get("gradient"):
+                    this = f"The fade of filament {out['id']} "
+                    note += "".join(f"; {x}" for x in self.flat_fades() if x.startswith(this))
+                msg = f"mix = filament {out['id']}{note}"
             elif k == "mix_del":  # parts/paint on the removed mix fall back to its main component
                 n = len(self.st["filaments"])
                 rows = self.mix_rows()
@@ -2416,8 +2558,7 @@ class Session:
                     raise ValueError(f"mix {i} does not exist (the project has {len(rows)}, counted from 0)")
                 vid = n + 1 + i
                 first = rows[i][0][0]
-                rows.pop(i)
-                self.st["mix"] = ";".join(encode_mix(*r_) for r_ in rows)
+                self._put_mixes([x for j, x in enumerate(self.mixes()) if j != i])
                 self._remap(self.st["objects"], lambda e: first if e == vid else e - 1 if e > vid else e)
             else:
                 raise KeyError(f"unknown op '{k}'")
@@ -2452,7 +2593,7 @@ class Session:
         )
         return [
             dict(
-                f,
+                {k: v for k, v in f.items() if k != "own"},
                 preset=g("filament_settings_id", i),
                 nozzle=c["nozzle_temperature"][sum(step[:i])],
                 bed=g("hot_plate_temp", i),
@@ -2522,9 +2663,13 @@ class Session:
             "last_slice": st["result"],
         }
 
+    def _any_share(self):
+        """does Orca print a mix of two in any share (Subdivide Mix Layer), and not only in whole layers"""
+        return str(self._settings().get("dithering_local_z_mode")) == "1"
+
     def mix_rows(self):
-        """enabled mixes as normalized (ids, weights)"""
-        return [parse_mix_row(r) for r in self.mixes()]
+        """enabled mixes as normalized (ids, weights), the weights as they print"""
+        return [parse_mix_row(r, self._any_share()) for r in self.mixes()]
 
     def mix_colours(self, filaments=None, rows=None):
         fc = [f["colour"] for f in (filaments or self.st["filaments"])]
@@ -2545,7 +2690,7 @@ class Session:
         for o in objs if objs is not None else self.st["objects"]:
             g = self.geos[o["gid"]]
             for p, e in zip(g["parts"], o["ext"]):
-                if p.get("type", "normal_part") in ("normal_part", "modifier_part"):
+                if e and p.get("type", "normal_part") in ("normal_part", "modifier_part"):  # 0: that of the body
                     used.setdefault(e, {"parts": 0, "painted": False})["parts"] += 1
                 for code in p.get("paint") or []:
                     if code:
@@ -2553,31 +2698,66 @@ class Session:
                             used.setdefault(s_, {"parts": 0, "painted": False})["painted"] = True
         return used
 
-    def colour_plan(self, physical):
-        """for every used model colour: ranked options on the target palette `physical` (list of hex)"""
-        pal = self.palette_colours()
-        used = self.used_ids()
-        out = []
+    def _options(self, pal, rows, i, fils):
+        """how filament i of a palette (colours `pal`: the filaments, then the mixes `rows`) can be printed with the
+        filaments fils [{colour, type, loaded?}] -> options, the best one first. A colour fade stays one, between the
+        two filaments that come closest to its own"""
+        phys, groups = [f["colour"] for f in fils], may_mix(fils)
+        if not groups:
+            raise ValueError("no filament is loaded")
+        k = i - 1 - (len(pal) - len(rows))
+        out = colormix.candidates(pal[i - 1], phys, groups)
+        out.insert(0, colormix.best(pal[i - 1], phys, groups))
+        if k >= 0 and len(rows[k]) > 2:
+            (a, b), _, (s, e) = rows[k]
+            de = lambda x, c: colormix.de2000(pal[c - 1], phys[x - 1])
+            pairs = [(max(de(x, a), de(y, b)), (x, y)) for g in groups for x, y in itertools.permutations(g, 2)]
+            if pairs:
+                d, xy = min(pairs)
+                mid = colormix.recipe_colour(phys, xy, (s + e, 200 - s - e))
+                out.insert(0, colormix.option(xy, (s, 100 - s), mid, round(d, 1)) | {"gradient": [s, e]})
+        return out
+
+    def _option_id(self, o):
+        """filament number of an option; a mix that isn't there yet is added"""
+        return self._filament(o["ext"], mixes=False) if o["kind"] == "phys" else self._mix_id(opt_recipe(o))
+
+    def colour_plan(self, fils):
+        """for every used model colour: ranked options on the target filaments [{colour, type, loaded?}]"""
+        pal, rows, used, out = self.palette_colours(), self.mix_rows(), self.used_ids(), []
         for i in sorted(used):
             if i > len(pal):
                 continue
-            c = pal[i - 1]
-            cands = colormix.candidates(c, physical)
-            out.append(
-                {
-                    "id": i,
-                    "colour": c.upper(),
-                    **used[i],
-                    "best": colormix.best(c, physical),
-                    "options": [o for o in cands if o["kind"] == "phys"] + [o for o in cands if o["kind"] == "mix"][:6],
-                }
-            )
+            best, *opts = self._options(pal, rows, i, fils)
+            fades = [o for o in (best, *opts) if o.get("gradient")]
+            mixes = [o for o in opts if o["kind"] == "mix" and not o.get("gradient")][:6]
+            opts = [*fades, *(o for o in opts if o["kind"] == "phys"), *mixes]
+            opts = [o for n, o in enumerate(opts) if o not in opts[:n]]
+            out.append({"id": i, "colour": pal[i - 1].upper(), **used[i], "best": best, "options": opts})
         return out
 
-    def _remap(self, objs, f):
-        """apply id mapping f to ext + paint of objs (new gids where paint changes)"""
+    def _filament_settings(self, objs, project=False):
+        """the settings of objs (and of the project) that name a filament, e.g. for supports -> [(the dict it is in,
+        key, filament)]. 0, for the project's walls and infill 1, means the filament of the model"""
+        out = [(d, k, int(d.get(k) or 0)) for o in objs for d in (o["cfg"], *self.pcfg(o)) for k in sorted(NO_PROFILE)]
+        if project:
+            v, ov = self._settings(), self.st["overrides"]
+            v = {k: int(threemf.scalar(v.get(k)) or 0) for k in sorted(NO_PROFILE)}
+            out += [(ov, k, x) for k, x in v.items() if x > 1 or k.startswith("support")]
+        return [x for x in out if x[2]]
+
+    def _remap(self, objs, f, settings=True):
+        """apply id mapping f to ext + paint of objs (new gids where paint changes) and, unless settings is False, to
+        the settings that name a filament (with all objects also those of the project). 0 = none of its own stays"""
+        named = self._filament_settings(objs, project=objs is self.st["objects"]) if settings else ()
+        for d, k, v in named:
+            e, n = f(v), len(self.st["filaments"])
+            if k.startswith("support") and e > n:  # Orca prints supports with a real filament only
+                e = self.mix_rows()[e - n - 1][0][0]
+            if e != v:
+                d[k] = str(e)
         for o in objs:
-            o["ext"] = [f(e) for e in o["ext"]]
+            o["ext"] = [f(e) if e else 0 for e in o["ext"]]
             codes = {c for p in self.geos[o["gid"]]["parts"] for c in p.get("paint") or () if c}
             new = {c: paintree.remap(c, f) for c in codes}
             if any(a != b for a, b in new.items()):
@@ -2589,25 +2769,33 @@ class Session:
         """merge identical mixes (same components + weights) and remap parts/paint to the first one"""
         n = len(self.st["filaments"])
         rows = self.mix_rows()
-        keep, new = [], {}
-        for i, rec in enumerate(rows):
-            if rec not in keep:
-                keep.append(rec)
-            new[n + 1 + i] = n + 1 + keep.index(rec)
+        keep = [i for i, rec in enumerate(rows) if rec not in rows[:i]]
         if len(keep) == len(rows):
             return "no duplicate mixes"
-        self.st["mix"] = ";".join(encode_mix(*r_) for r_ in keep)
+        new = {n + 1 + i: n + 1 + keep.index(rows.index(rec)) for i, rec in enumerate(rows)}
+        self._put_mixes([self.mixes()[i] for i in keep])
         self._remap(self.st["objects"], lambda e: new.get(e, e))
         return f"merged {len(rows) - len(keep)} duplicate mixes ({len(keep)} left)"
 
-    def _mix_id(self, rows, rec):
-        """id of recipe `rec` in rows (list of normalized recipes), appending it when new"""
+    def _as_printed(self, rec):
+        """recipe rec with the shares that Orca prints it with"""
+        return rec if len(rec) > 2 or self._any_share() else colormix.norm(rec[0], colormix.layers(rec[1]))
+
+    def _mix_id(self, rec):
+        """id of recipe `rec`; a new one is added to the project"""
+        rec, rows = self._as_printed(rec), self.mix_rows()
         if rec not in rows:
             rows.append(rec)
+            self._put_mixes([*self.mixes(), encode_mix(*rec)])
         return len(self.st["filaments"]) + 1 + rows.index(rec)
 
     def mixes(self):
-        return [x for x in self.st["mix"].split(";") if x and x.split(",")[2:3] != ["0"]]
+        return enabled_mixes(self.st["mix"])
+
+    def _put_mixes(self, rows):
+        """replace the enabled mixes. A row keeps its text: it may hold more than we show (pattern, surface offsets)"""
+        on = self.mixes()
+        self.st["mix"] = ";".join([*rows, *(x for x in self.st["mix"].split(";") if x and x not in on)])
 
     def thumb_tris(self, plate=None):
         """every visible solid triangle of the plate in world mm with its printed colour (paint leaves included)"""
@@ -2645,8 +2833,9 @@ class Session:
     def _merged(self, olist, rest=False):
         """objects flagged with a role stop being printed objects: each becomes a modifier/negative/... volume inside
         every other object
-        (same plate, bbox overlap). -> (geos, build objects). rest: the ones that touch nothing come as objects of their
-        own, not printable and without a solid part (threemf.parse makes a role of that again)"""
+        (same plate, bbox overlap). -> (geos, build objects). rest = for a project file, not for slicing: the ones that
+        touch nothing come as objects of their own, not printable and without a solid part (threemf.parse makes a role
+        of that again), and what only Orca needs stays out"""
         geos = {o["gid"]: self.geos[o["gid"]] for o in olist}  # loads what isn't in memory yet
         out = []
         n = len(self.st["filaments"])
@@ -2676,7 +2865,18 @@ class Session:
                 gid = f"m{o['id']}"
                 geos[gid] = dict(g, parts=parts)
                 bo.update(gid=gid, ext=ext, pcfg=pc)
-            if grads:  # Orca only fades a gradient mix where it is *painted*: paint a part that simply uses one
+            if not rest and (of := self._features(o)):
+                same = lambda p, e: (
+                    p.get("type", "normal_part") == "normal_part"
+                    or (
+                        p["type"] == "modifier_part" and e == bo["ext"][0]  # one that changes other settings only
+                    )
+                )
+                parts = geos[bo["gid"]]["parts"]
+                bo["pcfg"] = [{**of, **c} if same(p, e) else c for p, e, c in zip(parts, bo["ext"], bo["pcfg"])]
+            if (
+                grads and not rest
+            ):  # Orca only fades a gradient mix where it is *painted*: paint a part that simply uses one
                 g = geos[bo["gid"]]
                 parts = [dict(p) for p in g["parts"]]
                 for p, e in zip(parts, bo["ext"]):
@@ -2711,19 +2911,39 @@ class Session:
             } | ov
         return ov
 
-    def _mix_printable(self):
+    def _mix_printable(self, objs):
         """gradient rows squeezed into the swing Orca can print: each sublayer is kept between the height bounds
         (0.04-0.16 mm), so at 0.1 mm layers 90->10 can only be 60->40. Orca would clamp the ends instead, leaving the
-        bottom and top flat and the whole change in the middle; squeezing spreads it over the full height."""
-        v = {**self.cfg, **self.st["overrides"]}
-        f = lambda k, d: float(str(v.get(k) or d).strip("[]\"'").split(",")[0])
-        lh = f("layer_height", 0.2)
-        if lh <= 0:
+        bottom and top flat and the whole change in the middle; squeezing spreads it over the full height. The thinnest
+        layers of the objects (of objs) that use the mix count.
+        -> (the rows, {filament number: (layer height, shares)} of the fades too small for Orca: it prints them flat)"""
+        rows, flat = self.mixes(), {}
+        f = lambda v, k, d: float(str(threemf.scalar(v.get(k)) or d).split(",")[0])
+        if f(self._settings(), "layer_height", 0.2) <= 0:
             raise ValueError("the layer height must be more than 0 mm")
-        lo = min(0.5, f("mixed_filament_height_lower_bound", 0.04) / lh)
-        hi = max(0.5, min(1 - lo, f("mixed_filament_height_upper_bound", 0.16) / lh))
-        sq = lambda a: lo + (hi - lo) * min(1.0, max(0.0, float(a)))
-        return re.sub(r"r1/([\d.]+)/([\d.]+)", lambda m: f"r1/{sq(m[1]):.4f}/{sq(m[2]):.4f}", self.st["mix"])
+        for n, rec in enumerate(self.mix_rows()):
+            if len(rec) < 3:
+                continue
+            i = len(self.st["filaments"]) + 1 + n
+            vs = [self._settings(o) for o in objs if i in self.used_filaments([o])] or [self._settings()]
+            lh = min(f(v, "layer_height", 0.2) for v in vs)
+            lo = min(0.5, f(vs[0], "mixed_filament_height_lower_bound", 0.04) / lh)
+            hi = max(0.5, min(1 - lo, f(vs[0], "mixed_filament_height_upper_bound", 0.16) / lh))
+            s, e = (lo + (hi - lo) * a / 100 for a in rec[2])
+            rows[n] = re.sub(r"(?i)\br1/[\d.]+/[\d.]+", f"r1/{s:.4f}/{e:.4f}", rows[n])
+            if abs(s - e) < 0.05:
+                flat[i] = (lh, rec[2])
+        return ";".join(rows), flat
+
+    def flat_fades(self, plate=None):
+        """the fades (of a plate) that print as one flat blend, as messages"""
+        objs = self.st["objects"] if plate is None else self._printed(plate)
+        used = self.used_filaments(objs)
+        return [
+            f"The fade of filament {i} ({s} → {e} %) is too small for {lh:g} mm layers: it prints as one flat blend"
+            for i, (lh, (s, e)) in self._mix_printable(objs)[1].items()
+            if plate is None or i in used
+        ]
 
     def build(self, plate=None):
         """plate=None: the whole project as a multi-plate Orca 3MF (save); plate=p: just that plate, "
@@ -2745,7 +2965,7 @@ class Session:
                 geos,
                 objs,
                 {"x": x, "y": y},  # also when no tower is expected: should Orca make one, it is where we think it is
-                self._mix_printable(),
+                self._mix_printable(self.on_plate(plate))[0],
                 self._ov(self.on_plate(plate)),
                 ghost_tool=ghost,
             )
@@ -2759,7 +2979,7 @@ class Session:
             objs,
             {"pos": [self.wipe_xy(p) for p in range(1, self.nplates() + 1)]},
             self.st["mix"],
-            self._ov(self.st["objects"]),
+            self.st["overrides"],
             plates=self.nplates(),
         )
 

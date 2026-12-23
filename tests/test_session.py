@@ -156,8 +156,8 @@ def test_rule_and_brush_painting(new_session):
     assert len(s.geos[s.obj("o1")["gid"]]["parts"][0]["tris"]) == 12
     with pytest.raises(ValueError):
         s.op({"op": "paint_region", "id": "o1", "filament": 2, "z_min": 999})
-    ui, _ = threemf.parse(s.build())
-    assert ui["objects"][0]["parts"][0]["paint"]
+    ui, geos = threemf.parse(s.build())
+    assert geos[ui["objects"][0]["gid"]]["parts"][0]["paint"]
     fils = [{"colour": "#112233"}, {"colour": "#445566"}, {"colour": "#778899"}, {"colour": "#AABBCC", "type": "PETG"}]
     s.op({"op": "set_filaments", "filaments": fils})
     assert s.st["filaments"][0]["colour"] == "#112233" and s.cfg["filament_colour"][3] == "#AABBCC"
@@ -181,7 +181,7 @@ def _paint_states(s):
 def test_colour_mapping_onto_the_printer(new_session, painted):
     s = new_session()
     s.open(painted, "Painted.3mf")
-    plan = {p["id"]: p for p in s.colour_plan(U1)}
+    plan = {p["id"]: p for p in s.colour_plan([{"colour": c} for c in U1])}
     assert plan[2]["best"]["kind"] == "phys" and plan[2]["best"]["ext"] == 3, plan[2]["best"]  # yellow -> slot 3
     assert plan[3]["best"]["ext"] == 2  # black -> slot 2
     before = _paint_states(s)
@@ -683,12 +683,17 @@ def test_gradient_part_is_painted_at_build(new_session):
     s.op({"op": "add_primitive", "shape": "box", "size": [10, 10, 10]})
     s.op({"op": "mix_add", "a": 1, "b": 3, "gradient": [90, 10]})
     s.op({"op": "set_ext", "id": "o1", "ext": 5})
-    ui, geos = threemf.parse(s.build())
-    assert all(threemf.paint_state(c) == 5 for c in geos[ui["objects"][0]["gid"]]["parts"][0]["paint"])
+    code = f'paint_color="{threemf.paint_code(5)}"'
+    model = lambda data: zipfile.ZipFile(io.BytesIO(data)).read("3D/3dmodel.model").decode()
+    assert model(s.build(plate=1)).count(code) == 12 and "paint_color" not in model(
+        s.build()
+    )  # not in the project file
+    old = s._merged  # what was saved so before 0.6 gets rid of it again
+    s._merged = lambda olist, rest: old(olist)
+    assert model(s.build()).count(code) == 12 and threemf.parse(s.build())[1]["g2"]["parts"][0]["paint"] is None
     assert not s.geos[s.obj("o1")["gid"]]["parts"][0].get("paint")  # the stored model stays unpainted
     s2 = session.Session(s.jobs, s.art)  # after a restart the geometry store is lazy: build must still find it
-    ui, geos = threemf.parse(s2.build(plate=1))
-    assert threemf.paint_state(geos[ui["objects"][0]["gid"]]["parts"][0]["paint"][0]) == 5
+    assert model(s2.build(plate=1)).count(code) == 12
 
 
 def test_gradient_enables_subdivide_settings(new_session):
@@ -704,9 +709,11 @@ def test_gradient_squeezed_into_printable_swing(new_session):
     s = new_session()
     s.op({"op": "mix_add", "a": 1, "b": 3, "gradient": [90, 10]})
     s.op({"op": "set_global", "settings": {"layer_height": "0.1"}})
-    assert s._mix_printable().endswith("r1/0.5800/0.4200"), s._mix_printable()  # 0.04-0.06 mm sublayers: 60..40 %
+    assert s._mix_printable([])[0].endswith("r1/0.5800/0.4200"), s._mix_printable([])[
+        0
+    ]  # 0.04-0.06 mm sublayers: 60..40 %
     s.op({"op": "set_global", "settings": {"layer_height": "0.2"}})
-    assert s._mix_printable().endswith("r1/0.7400/0.2600"), s._mix_printable()  # 80..20 %
+    assert s._mix_printable([])[0].endswith("r1/0.7400/0.2600"), s._mix_printable([])[0]  # 80..20 %
     assert s.st["mix"].endswith("r1/0.9000/0.1000")  # the project keeps what the user asked for
 
 
