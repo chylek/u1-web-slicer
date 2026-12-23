@@ -705,7 +705,7 @@ class H(BaseHTTPRequestHandler):
         r = json.loads(body or b"{}")
         if u.path == "/api/open":
             p = self._art(r["path"], (".3mf",))
-            replace_project(lambda: S.open(p.read_bytes(), p.name))
+            replace_project(lambda: S.open(p.read_bytes(), p.name, str(p.relative_to(ART))))
             return self._json({"ok": True})
         if u.path == "/api/add_path":
             p = Path(r["path"]) if Path(r["path"]).is_absolute() else self._art(r["path"], (".3mf", ".stl", ".zip"))
@@ -765,7 +765,7 @@ class H(BaseHTTPRequestHandler):
         if u.path == "/api/slice":
             return self._json(do_slice(None if r.get("plate") is None else int(r["plate"])))
         if u.path == "/api/save":
-            return self._json({"ok": True, "path": S.save(r.get("name"))})
+            return self._json(S.save(r.get("name"), bool(r.get("overwrite"))))
         self._json({"error": "not found"}, 404)
 
     def log_message(self, *a):

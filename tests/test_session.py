@@ -447,11 +447,11 @@ def test_profile_default_and_modified(new_session):
 
 
 def test_grow_cfg_pads_slots(new_session):
-    from session import grow_cfg
+    from threemf import resize_slots
 
     c = new_session().cfg
     n = len(c["filament_type"])
-    g = grow_cfg(c, n + 2)
+    g = resize_slots(c, n + 2)
     assert len(g["filament_type"]) == n + 2 and len(g["filament_colour"]) == n + 2
     assert sum(int(x) for x in g["filament_flow_step_size"]) == len(g["filament_max_volumetric_speed"])
 

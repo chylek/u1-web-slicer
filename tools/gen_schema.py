@@ -76,10 +76,16 @@ for m in re.finditer(
             "min": g(r"def\s*->\s*min\s*=\s*(-?[\d.]+)"),
             "max": g(r"def\s*->\s*max\s*=\s*(-?[\d.]+)"),
             "mode": g(r"def\s*->\s*mode\s*=\s*com(\w+)") or "Simple",
-            "enum": re.findall(r'enum_values\.(?:push_back|emplace_back)\("([^"]*)"\)', d),
+            "enum": re.findall(r'enum_values\.(?:push_back|emplace_back)\("([^"]*)"\)', d)
+            + re.findall(r"enum_values\s*=\s*(def_top_fill_pattern)->", d),  # filled in below
             "enum_labels": [tr(x) for x in re.findall(r'enum_labels\.(?:push_back|emplace_back)\(L?\(?"([^"]*)"', d)],
         },
     )
+
+top = defs["top_surface_pattern"]
+for d in defs.values():
+    if d["enum"] == ["def_top_fill_pattern"]:  # the bottom and internal solid patterns share its list
+        d.update(enum=top["enum"], enum_labels=top["enum_labels"])
 
 ROOT = Path(__file__).resolve().parents[1]
 base = json.loads((ROOT / "base_project_settings.config").read_text())
@@ -137,8 +143,26 @@ for p in pages:
     if gs:
         out_pages.append({"name": p["name"], "groups": gs})
 
+# filament settings: only what the server needs to check a value. "nil" = leave it to the printer: the options made in a
+# loop as nullable copies of the printer's own ("filament_" + name)
+fil = {}
+loop = pc[pc.index("for (const char *opt_key : {") :]
+nullable = {"filament_" + k for k in re.findall(r'"(\w+)"', loop[: loop.index("})")])}
+presets = json.loads((ROOT / "static/filaments.json").read_text()).values()
+for k in sorted({k for v in presets for k in v} - {"filament_settings_id", "filament_ids", "filament_flow_support"}):
+    d = defs[k.removeprefix("filament_") if k in nullable else k]
+    t = d["type"].replace("Nullable", "")
+    used = [float(x) for v in presets for x in v.get(k, []) if re.fullmatch(r"-?[\d.]+", x)]
+    fil[k] = {
+        "type": VEC.get(t, "Enum" if t == "Enums" else "String"),
+        "min": d["min"],
+        "max": d["max"] if d["max"] and float(d["max"]) >= max(used, default=0) else None,
+        "enum": [(v, v) for v in d["enum"]] or None,
+        "nil": k in nullable,
+    }
+
 json.dump(
-    {"pages": out_pages, "opts": opts},
+    {"pages": out_pages, "opts": opts, "filament": fil},
     open(ROOT / "static/schema.json", "w"),
     ensure_ascii=False,
     separators=(",", ":"),

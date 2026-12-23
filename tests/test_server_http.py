@@ -358,10 +358,11 @@ def test_a_window_survives_an_error_while_the_state_is_built(srv, monkeypatch):
     get = events(srv)
     assert len(get()["objects"]) == 1
     monkeypatch.setattr(srv.S, "state", lambda: 1 / 0)
-    srv.box()
+    assert srv("/api/op", {"op": "add_primitive"})[0] == 500  # an edit that can't be shown is not kept
+    srv.S.set_slicing(False)  # a push without an edit
     monkeypatch.undo()
     srv.box()
-    assert len(get()["objects"]) == 3
+    assert len(get()["objects"]) == 2
 
 
 def test_state_is_not_read_in_the_middle_of_an_edit(srv):

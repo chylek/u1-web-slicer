@@ -123,6 +123,8 @@ def filament_presets(t=None):
 
 OBJ = {"type": "string", "description": "object id (o3) or exact name"}
 PLATE = {"type": "integer", "description": "plate number, 1-based"}
+SLOT = {"type": "integer", "minimum": 1, "description": "project filament slot, 1-based"}
+FILAMENT = {"type": "integer", "description": "filament number, 1-based; the mixes follow the physical ones"}
 TOOLS = {
     "get_scene": (
         "Current session: project, filaments, mixes, objects (id, name, parts+filament, position, size, "
@@ -159,7 +161,7 @@ TOOLS = {
         "temperatures, "
         "speeds/flow, retraction, cooling. Sync from the printer does this automatically when the loaded "
         "material differs.",
-        {"filament": {"type": "integer"}, "preset": {"type": "string"}},
+        {"filament": SLOT, "preset": {"type": "string"}},
         lambda a: op(op="set_filament_preset", filament=a["filament"], preset=a["preset"]),
     ),
     "set_filament_temps": (
@@ -168,7 +170,7 @@ TOOLS = {
         "via values {key: value} (e.g. filament_max_volumetric_speed, filament_flow_ratio, filament_retraction_length, "
         "filament_retraction_speed, fan_min_speed, fan_max_speed).",
         {
-            "filament": {"type": "integer"},
+            "filament": SLOT,
             "nozzle": {"type": "integer"},
             "bed": {"type": "integer"},
             "values": {"type": "object"},
@@ -184,13 +186,13 @@ TOOLS = {
     "save_filament_preset": (
         "Save a project filament slot (with its tweaks) as the user's own filament preset `name` (reusable via "
         "set_filament_preset).",
-        {"filament": {"type": "integer"}, "name": {"type": "string"}},
+        {"filament": SLOT, "name": {"type": "string"}},
         lambda a: http("/api/filaments/save", {"filament": a["filament"], "name": a["name"]}),
     ),
     "set_filament": (
         "Assign a filament (1-based; mixes continue after the physical ones) to an object, or to one part "
         "(index or name).",
-        {"object": OBJ, "filament": {"type": "integer"}, "part": {"type": ["integer", "string"]}},
+        {"object": OBJ, "filament": FILAMENT, "part": {"type": ["integer", "string"]}},
         lambda a: op(op="set_ext", id=a["object"], ext=a["filament"], part=part_index(a["object"], a.get("part"))),
     ),
     "transform_object": (
@@ -270,7 +272,9 @@ TOOLS = {
     ),
     "set_settings": (
         "Set print settings by key. Without 'object' they are global (project); with 'object' they are "
-        "per-object overrides. Value null resets to the inherited value. Percent values like '15%'.",
+        "per-object overrides. Value null resets to the inherited value. Percent values like '15%'; Bool settings take "
+        "true/false or '1'/'0'; Enum settings one of the options find_settings lists. A bad key or value is refused "
+        "and then none of the settings is changed.",
         {"settings": {"type": "object", "description": "{key: value|null}"}, "object": OBJ},
         lambda a: (
             op(op="set_object_settings", id=a["object"], settings=a["settings"])
@@ -299,7 +303,7 @@ TOOLS = {
     ),
     "remove_mix": (
         "Delete a mix by its index (see get_scene.mixes); parts using it fall back to filament a.",
-        {"index": {"type": "integer"}},
+        {"index": {"type": "integer", "minimum": 0, "description": "0-based, as in get_scene.mixes"}},
         lambda a: op(op="mix_del", index=a["index"]),
     ),
     "add_primitive": (
@@ -310,7 +314,7 @@ TOOLS = {
             "size": {"type": "array", "items": {"type": "number"}},
             "x": {"type": "number"},
             "y": {"type": "number"},
-            "filament": {"type": "integer"},
+            "filament": FILAMENT,
             "name": {"type": "string"},
             "plate": PLATE,
         },
@@ -349,7 +353,7 @@ TOOLS = {
             "x": {"type": "number"},
             "y": {"type": "number"},
             "z": {"type": "number"},
-            "filament": {"type": "integer"},
+            "filament": FILAMENT,
         },
         lambda a: op(
             op="add_part",
@@ -371,12 +375,12 @@ TOOLS = {
     ),
     "set_part": (
         "Per-part settings (e.g. a modifier's infill), filament or name. settings replaces the part's overrides "
-        "({} clears).",
+        "({} clears); an unknown key or bad value is refused.",
         {
             "object": OBJ,
             "part": {"type": ["integer", "string"]},
             "settings": {"type": "object"},
-            "filament": {"type": "integer"},
+            "filament": FILAMENT,
             "name": {"type": "string"},
         },
         lambda a: op(
@@ -565,15 +569,16 @@ TOOLS = {
         "Lock an object and export it as a single-object Orca 3MF for external editing (geometry, parts with subtypes, "
         "per-triangle paint_color = Orca code: filament 1 '4', 2 '8', 3 '0C', 4 '1C', 5 '2C'...). Returns path "
         "+ token. "
-        "While locked the UI/other ops can't change it. Edit the file in place (keep it one object), then "
-        "checkin_object.",
+        "While locked the UI/other ops can't change it (only its place). Edit the file in place (keep it one object), "
+        "then checkin_object.",
         {"object": OBJ},
         lambda a: op(op="checkout", id=a["object"], by="MCP"),
     ),
     "checkin_object": (
-        "Replace the checked-out object's geometry/parts/paint from the (edited) 3MF and unlock it. Position, "
-        "object settings, "
-        "part settings (matched by part name) stay; filaments come from the file. path defaults to the checkout file.",
+        "Replace the checked-out object's geometry/parts/paint from the (edited) 3MF and unlock it. Position (also the "
+        "height of its bottom), object settings, "
+        "part settings (matched by part name, same names by their order) stay; filaments come from the file and must "
+        "exist in the project. path defaults to the checkout file.",
         {
             "object": OBJ,
             "token": {"type": "string"},
@@ -600,9 +605,11 @@ TOOLS = {
         lambda a: http("/api/slice", {"plate": a.get("plate")}),
     ),
     "save_project": (
-        "Save the session as <models>/u1web/<name>.3mf (opens in Orca too).",
-        {"name": {"type": "string"}},
-        lambda a: http("/api/save", {"name": a.get("name")}),
+        "Save the session as <models>/u1web/<name>.3mf (opens in Orca too). Without a name it keeps the project's. If "
+        "that file exists and isn't the one this project was opened from or saved to, you get {ok:false, exists:true}: "
+        "ask, then repeat with overwrite=true or another name.",
+        {"name": {"type": "string"}, "overwrite": {"type": "boolean", "default": False}},
+        lambda a: http("/api/save", {"name": a.get("name"), "overwrite": a.get("overwrite") is True}),
     ),
 }
 REQUIRED = {

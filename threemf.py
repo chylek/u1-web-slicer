@@ -20,11 +20,59 @@ ID = "1 0 0 0 1 0 0 0 1 0 0 0"
 SCHEMA = json.loads((Path(__file__).parent / "static/schema.json").read_text())["opts"]
 SETTINGS = set(SCHEMA)
 OBJ_SETTINGS = {k for k, o in SCHEMA.items() if o["obj"]}
+FIL_SCHEMA = json.loads((Path(__file__).parent / "static/schema.json").read_text())["filament"]
+FILAMENTS = json.loads((Path(__file__).parent / "static/filaments.json").read_text())  # gen_filaments.py
+FLOW_KEYS = {k for v in FILAMENTS.values() for k, x in v.items() if len(x) > 1} | {"filament_flow_support"}
+SLOT_KEYS = {k for v in FILAMENTS.values() for k in v}
+
+
+def per_slot(k):
+    """is project key k a list with an entry per filament? The length says nothing: on a 4-filament project the bed's
+    4 corners and the 4 nozzles' settings look the same"""
+    return k in SLOT_KEYS or k.startswith("filament_")
 
 
 def scalar(v):
     """per-nozzle list -> its (single, uniform) value; metadata '60,60' -> '60'"""
     return v[0] if isinstance(v, list) else v
+
+
+def clean(k, v, o):
+    """value v (from the UI or an agent) of setting k as Orca writes it: true -> "1", "0,2" -> "0.2". o = its schema
+    entry. Orca itself would take what it doesn't understand as 0, "off" or the default, without a word"""
+    name = f"{o['label']} ({k})" if "label" in o else k
+    if isinstance(v, (list, dict)):
+        raise ValueError(f"{name}: one value expected, got {json.dumps(v)}")
+    s = str(v).strip()
+    if o.get("nil") and s == "nil":  # the filament leaves this to the printer
+        return s
+    if o["type"] == "Bool":
+        b = {"true": "1", "false": "0", "1": "1", "0": "0"}.get(s.lower())
+        if b is None:
+            raise ValueError(f"{name} must be 1 or 0 (on or off), not '{s}'")
+        return b
+    if o["type"] == "Enum" and o["enum"]:
+        if s not in [e[0] for e in o["enum"]]:
+            raise ValueError(f"{name} can't be '{s}'; possible: " + ", ".join(e[0] for e in o["enum"]))
+        return s
+    if o["type"] not in ("Int", "Float", "Percent", "FloatOrPercent"):
+        return str(v)
+    pct = "%" if s.endswith("%") and "Percent" in o["type"] else ""
+    x = s.removesuffix(pct).strip().replace(",", ".")
+    try:
+        f = float(x) if re.fullmatch(r"[-+]?[\d.]+(e[-+]?\d+)?", x) and not isinstance(v, bool) else None
+    except ValueError:  # "1.2.3"
+        f = None
+    whole = o["type"] == "Int"
+    if f is None or (whole and f % 1):
+        raise ValueError(f"{name} must be a {'whole ' if whole else ''}number, not '{s}'")
+    lo, hi = (float(o[a]) if o.get(a) is not None else None for a in ("min", "max"))
+    if (lo is not None and f < lo) or (hi is not None and f > hi):  # Orca refuses the whole project then
+        rng = f"at least {lo:g}" if hi is None else f"at most {hi:g}" if lo is None else f"{lo:g} to {hi:g}"
+        raise ValueError(f"{name} must be {rng}, not {s}")
+    if not f and k in ("layer_height", "initial_layer_print_height"):
+        raise ValueError(f"{name} must be more than 0")
+    return (str(int(f)) if whole else x) + ("%" if o["type"] == "Percent" else pct)
 
 
 def _tf(s):
@@ -145,8 +193,8 @@ def parse(data):
     z = zipfile.ZipFile(io.BytesIO(data))
     names = set(z.namelist())
     # plain 3MFs (our generators, other slicers) lack Orca's configs: fall back to the U1 base profile / default names
-    cfg = json.loads(
-        z.read("Metadata/project_settings.config") if "Metadata/project_settings.config" in names else BASE
+    cfg = repair(
+        json.loads(z.read("Metadata/project_settings.config") if "Metadata/project_settings.config" in names else BASE)
     )
     ms = (
         ET.fromstring(z.read("Metadata/model_settings.config"))
@@ -182,9 +230,10 @@ def parse(data):
     files, geos, objs = {}, {}, []
     for item in main.iterfind("m:build/m:item", NS):
         oid = item.get("objectid")
-        if item.get("printable") == "0" or oid not in top:
-            continue
         meta = info.get(oid, {"name": "obj" + oid, "extruder": 1, "parts": {}})
+        aside = meta["parts"] and all(p["_subtype"] != "normal_part" for p in meta["parts"].values())  # see role below
+        if oid not in top or (item.get("printable") == "0" and not aside):
+            continue
         parts, ext, pcfg = [], [], []
         comps = list(top[oid].iterfind("m:components/m:component", NS))
         if not comps and top[oid].find("m:mesh", NS) is not None:  # mesh directly in the build object
@@ -209,6 +258,11 @@ def parse(data):
             pcfg.append(
                 {k: (v.split(",")[0] if SCHEMA[k].get("vec") else v) for k, v in pm.items() if k in OBJ_SETTINGS}
             )
+        role = None  # no solid part: an object that acts as a modifier (or negative, blocker...) and touched nothing
+        if aside and parts:
+            role = parts[0]["type"]
+            for p in parts:
+                p["type"] = "normal_part"
         gid = "g" + oid
         geos[gid] = {"name": meta["name"], "parts": parts}
         m = [float(x) for x in (item.get("transform") or ID).split()]
@@ -216,7 +270,7 @@ def parse(data):
         ox, oy = plate_origin(p, n_plates, bed_)
         m[9] -= ox
         m[10] -= oy  # keep plate-local coordinates
-        objs.append(dict(ui_object(gid, geos[gid], m, ext), cfg=meta.get("cfg", {}), pcfg=pcfg, plate=p))
+        objs.append(dict(ui_object(gid, geos[gid], m, ext), cfg=meta.get("cfg", {}), pcfg=pcfg, plate=p, role=role))
     return {
         "bed": bed(cfg),
         "filaments": filaments(cfg),
@@ -244,6 +298,60 @@ def bed(cfg):
     area = [tuple(float(n) for n in p.split("x")) for p in cfg["printable_area"]]
     xs, ys = [a[0] for a in area], [a[1] for a in area]
     return {"x0": min(xs), "y0": min(ys), "x1": max(xs), "y1": max(ys), "h": float(cfg["printable_height"])}
+
+
+def resize_slots(cfg, m):
+    """cfg with m filament slots: new ones copy the last slot, surplus ones are cut off. Flow-variant keys are stored
+    interleaved, filament i owns filament_flow_step_size[i] entries"""
+    n = len(cfg["filament_type"])
+    step = [int(x) for x in cfg.get("filament_flow_step_size") or ["1"] * n]
+    cfg = dict(cfg)
+    for k, v in cfg.items():
+        if not isinstance(v, list) or not per_slot(k):
+            continue
+        if k in FLOW_KEYS and len(v) == sum(step):
+            cfg[k] = v[: sum(step[:m])] + v[sum(step[:-1]) :] * (m - n)
+        elif len(v) == n:
+            cfg[k] = v[:m] + v[-1:] * (m - n)
+    cfg["filament_flow_step_size"] = [str(x) for x in step[:m] + step[-1:] * (m - n)]
+    return cfg
+
+
+def repair(cfg):
+    """a project config whose lists fit together. Before 0.6 a changed filament count also resized the U1's own lists
+    (the bed lost corners), and saving a project without the flow-variant keys gave it the base profile's step sizes"""
+    cfg, base = dict(cfg), json.loads(BASE)
+    n = len(cfg["filament_type"])
+    step, temps = cfg.get("filament_flow_step_size"), cfg.get("nozzle_temperature") or []
+    if not step or len(step) != n or sum(map(int, step)) != len(temps):
+        cfg["filament_flow_step_size"] = ["1"] * n  # one entry per filament
+        for k in FLOW_KEYS & set(cfg):
+            v = cfg[k]
+            if len(v) != n:
+                cfg[k] = v[:: len(v) // n] if v and len(v) % n == 0 else base_value(k, base, ["1"] * n)
+    area = cfg["printable_area"]
+    if cfg.get("printer_model") == base["printer_model"] and not len(area) == len(set(area)) == 4:
+        cfg["printable_area"] = base["printable_area"]
+        for k, v in base.items():
+            if isinstance(v, list) and len(v) == 4 and not per_slot(k) and cfg.get(k) and len(cfg[k]) != 4:
+                cfg[k] = (cfg[k] + cfg[k][-1:] * 4)[:4]
+    return cfg
+
+
+def base_value(k, base, step):
+    """the base profile's value of key k for a project with these flow step sizes (one per filament)"""
+    v = base[k]
+    if not isinstance(v, list) or not per_slot(k):
+        return v
+    own = [int(x) for x in base["filament_flow_step_size"]]
+    if k not in FLOW_KEYS:
+        own, step = [1] * len(own), [1] * len(step)
+    out = []
+    for i, s in enumerate(map(int, step)):
+        i = min(i, len(own) - 1)
+        a = v[sum(own[:i]) : sum(own[: i + 1])]
+        out += (a + a[-1:] * s)[:s]
+    return out
 
 
 def new_scene():
@@ -405,12 +513,13 @@ def centred(geo):
 def fit_flush(cfg):
     """Purge-volume tables sized to the filament count (m*m matrix, 2 per filament). A table left short by an
     earlier slot growth makes Orca read past it and segfault once a high slot is used with another one."""
-    cfg, m = dict(cfg), len(cfg["filament_colour"])
+    cfg, m, base = dict(cfg), len(cfg["filament_colour"]), json.loads(BASE)
     # keys an older project lacks (e.g. filament_adhesiveness_category) come from the base profile: without them
     # Orca's wipe tower drops every tool change ("no wipe tower block for adhesiveness category") and paint is ignored
-    for k, v in json.loads(BASE).items():
+    step = cfg.setdefault("filament_flow_step_size", ["1"] * m)
+    for k in base:
         if k not in cfg:
-            cfg[k] = v[:m] + v[-1:] * (m - len(v)) if isinstance(v, list) and len(v) == 4 else v
+            cfg[k] = base_value(k, base, step)
     fm = cfg.get("flush_volumes_matrix")
     if fm and len(fm) != m * m:
         n = round(len(fm) ** 0.5)
@@ -494,7 +603,8 @@ def build(cfg, geos, objects, wipe=None, mix=None, settings=None, plates=None, g
             m[9] += ox
             m[10] += oy
             inst.setdefault(o.get("plate", 1), []).append(nid)
-        build_.append(f'<item objectid="{nid}" transform="{" ".join(repr(float(x)) for x in m)}" printable="1"/>')
+        tf, pr = " ".join(repr(float(x)) for x in m), int(o.get("printable", True))
+        build_.append(f'<item objectid="{nid}" transform="{tf}" printable="{pr}"/>')
         cf += (
             [
                 f' <object id="{nid}">',

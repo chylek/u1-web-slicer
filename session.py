@@ -2,13 +2,18 @@
 Used by server.py (REST + SSE) and, via HTTP, by mcp_server.py.
 Object = {id, gid, name, m:[12] (3MF row-vector matrix), ext:[per part], cfg:{per-object overrides}}."""
 
+import contextlib
+import copy
+import itertools
 import json
 import math
 import os
 import pickle
 import re
+import sys
 import threading
 import traceback
+import uuid
 from pathlib import Path
 
 import colormix
@@ -58,9 +63,33 @@ def opt_recipe(o):
     return colormix.norm((int(o["a"]), int(o["b"])), (100 - int(o.get("pct", 50)), int(o.get("pct", 50))))
 
 
+def write_file(p, data):
+    """write p whole or not at all: a full disk or a power cut never leaves half a file"""
+    tmp = p.with_name(p.name + ".tmp")
+    try:
+        with open(tmp, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, p)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def mesh_key(p):
+    """id of a part's mesh for browser caching: mesh edits always assign new verts/tris lists (never mutate),
+    so the key lives as long as both lists are the same objects; copies made by own_geo share it"""
+    k = p.get("_k")
+    if not k or k[0] is not p["verts"] or k[1] is not p["tris"]:
+        k = p["_k"] = (p["verts"], p["tris"], uuid.uuid4().hex[:12])
+    return k[2]
+
+
 class GeoStore(dict):
     """Immutable geometries by gid, lazily loaded. A gid = shape (verts/tris/types, stored once per shape id) + per-gid
-    names and paint. Paint strokes / renames make a new gid that shares the shape, so undo snapshots stay cheap."""
+    names and paint. Paint strokes / renames make a new gid that shares the shape, so undo snapshots stay cheap.
+    Only the current objects stay in memory (keep)."""
 
     def __init__(self, d: Path):
         super().__init__()
@@ -73,29 +102,39 @@ class GeoStore(dict):
         sid = g["shape"]
         if sid not in self.shapes:
             self.shapes[sid] = pickle.loads((self.d / f"s-{sid}.pkl").read_bytes())
+            for p in self.shapes[sid]:
+                mesh_key(p)
         parts = [dict(sp, name=n, paint=pa) for sp, n, pa in zip(self.shapes[sid], g["names"], g["paint"])]
         geo = {"name": g["name"], "shape": sid, "parts": parts}
         self[gid] = geo
         return geo
 
-    def persist(self, gid):
-        import uuid
+    def keep(self, gids, shapes=True):
+        """forget the other geometries; they load again when an undo needs them. shapes: keep the meshes, an undo must
+        not send a big model to the browsers again"""
+        for gid in list(self):
+            if gid not in gids:
+                self.pop(gid, None)
+        if not shapes:
+            used = {g.get("shape") for g in self.values()}
+            self.shapes = {sid: s for sid, s in self.shapes.items() if sid in used}
 
+    def persist(self, gid):
         geo = self[gid]
         if not geo.get("shape"):
             geo["shape"] = uuid.uuid4().hex[:10]
         sid = geo["shape"]
+        shape = [{"verts": p["verts"], "tris": p["tris"], "type": p.get("type", "normal_part")} for p in geo["parts"]]
         sp = self.d / f"s-{sid}.pkl"
         if not sp.exists():
-            sp.write_bytes(
-                pickle.dumps(
-                    [
-                        {"verts": p["verts"], "tris": p["tris"], "type": p.get("type", "normal_part")}
-                        for p in geo["parts"]
-                    ]
-                )
-            )
-        (self.d / f"g-{gid}.pkl").write_bytes(
+            write_file(sp, pickle.dumps(shape))
+        if sid not in self.shapes:
+            for s, p in zip(shape, geo["parts"]):
+                mesh_key(p)
+                s["_k"] = p["_k"]
+            self.shapes[sid] = shape
+        write_file(
+            self.d / f"g-{gid}.pkl",
             pickle.dumps(
                 {
                     "name": geo["name"],
@@ -103,7 +142,7 @@ class GeoStore(dict):
                     "names": [p["name"] for p in geo["parts"]],
                     "paint": [p.get("paint") for p in geo["parts"]],
                 }
-            )
+            ),
         )
 
 
@@ -115,8 +154,7 @@ NO_PROFILE = {
 }  # filament/colour assignments stay with the project
 
 
-FILAMENTS = json.loads((Path(__file__).parent / "static/filaments.json").read_text())  # gen_filaments.py
-FLOW_KEYS = {k for v in FILAMENTS.values() for k, x in v.items() if len(x) > 1} | {"filament_flow_support"}
+FILAMENTS, FLOW_KEYS = threemf.FILAMENTS, threemf.FLOW_KEYS
 
 
 def filament_preset(cfg, i, preset):  # preset = name of a built-in or a {key: [values]} dict
@@ -140,11 +178,27 @@ def filament_preset(cfg, i, preset):  # preset = name of a built-in or a {key: [
     return cfg
 
 
-FIL_KEYS = {k for v in FILAMENTS.values() for k in v} - {
-    "filament_settings_id",
-    "filament_ids",
-    "filament_flow_support",
-}
+FIL_KEYS = set(threemf.FIL_SCHEMA)
+
+
+def check_settings(new, keys, cur, what):
+    """settings {key: value|null} from a client -> the same, checked and as Orca writes them. A value that is set
+    already passes: an older project may hold one that is refused today"""
+    out = {}
+    for k, v in (new or {}).items():
+        if k not in keys:
+            raise KeyError(f"'{k}' is not {what}")
+        out[k] = v if v is None or v == cur.get(k) else threemf.clean(k, v, threemf.SCHEMA[k])
+    return out
+
+
+def merge_settings(cur, new):
+    """in place; null takes a setting off"""
+    for k, v in new.items():
+        if v is None:
+            cur.pop(k, None)
+        else:
+            cur[k] = v
 
 
 def set_filament_values(cfg, i, vals):
@@ -156,7 +210,7 @@ def set_filament_values(cfg, i, vals):
     for k, v in vals.items():
         if k not in FIL_KEYS or not isinstance(cfg.get(k), list):
             raise ValueError(f"'{k}' is not a filament setting")
-        v = str(v)
+        v = threemf.clean(k, v, threemf.FIL_SCHEMA[k])
         old = cfg[k]
         cfg[k] = (
             old[:a] + [v] * (b - a) + old[b:]
@@ -177,38 +231,6 @@ def slot_values(cfg, i):
         if isinstance(v, list):
             out[k] = v[a:b] if k in FLOW_KEYS and len(v) == sum(step) else [v[i]]
     return out
-
-
-def grow_cfg(cfg, m):
-    """cfg with filament slots padded to m by cloning the last slot (per-filament lists, interleaved flow keys)"""
-    n = len(cfg["filament_type"])
-    step = [int(x) for x in cfg.get("filament_flow_step_size") or ["1"] * n]
-    cfg = dict(cfg)
-    for k, v in cfg.items():
-        if not isinstance(v, list):
-            continue
-        if k in FLOW_KEYS and len(v) == sum(step):
-            cfg[k] = v + v[sum(step[:-1]) :] * (m - n)
-        elif len(v) == n:
-            cfg[k] = v + v[-1:] * (m - n)
-    cfg["filament_flow_step_size"] = [str(x) for x in step + step[-1:] * (m - n)]
-    return cfg
-
-
-def shrink_cfg(cfg, m):
-    """inverse of grow_cfg: drop the trailing filament slots down to m"""
-    n = len(cfg["filament_type"])
-    step = [int(x) for x in cfg.get("filament_flow_step_size") or ["1"] * n]
-    cfg = dict(cfg)
-    for k, v in cfg.items():
-        if not isinstance(v, list):
-            continue
-        if k in FLOW_KEYS and len(v) == sum(step):
-            cfg[k] = v[: sum(step[:m])]
-        elif len(v) == n:
-            cfg[k] = v[:m]
-    cfg["filament_flow_step_size"] = [str(x) for x in step[:m]]
-    return cfg
 
 
 def match_preset(type_, vendor="", sub=""):
@@ -242,23 +264,75 @@ class Session:
             "create table if not exists hist(id integer primary key, state text, label text, ts real);"
             "create table if not exists meta(k text primary key, v text);"
         )
-        try:
-            self.st = json.loads((self.dir / "state.json").read_text())
-            self.rev = self.st.get("rev", 0)
-            if (self.dir / "geos.pkl").exists():  # migrate the pre-history format (one pickle of everything)
-                old, self.cfg = pickle.loads((self.dir / "geos.pkl").read_bytes())
-                for gid, g in old.items():
-                    self.geos[gid] = g
-                    self.geos.persist(gid)
-                self.st["cfg_id"] = self._put_cfg(self.cfg)
-                (self.dir / "geos.pkl").rename(self.dir / "geos.pkl.migrated")
-                self._commit(label="migrated")
-            self.cfg = self._get_cfg(self.st["cfg_id"])
-            self._gc()
-        except Exception:
-            self.load_scene(threemf.new_scene(), {}, "new")
+        if (self.dir / "geos.pkl").exists():  # migrate the pre-history format (one pickle of everything)
+            st = json.loads((self.dir / "state.json").read_text())
+            old, cfg = pickle.loads((self.dir / "geos.pkl").read_bytes())
+            for gid, g in old.items():
+                self.geos[gid] = g
+                self.geos.persist(gid)
+            st["cfg_id"] = self._put_cfg(cfg)
+            write_file(self.dir / "state.json", json.dumps(st).encode())
+            (self.dir / "geos.pkl").rename(self.dir / "geos.pkl.migrated")
+        self._start()
+
+    def _start(self):
+        """go on with the last state, or with the newest undo step whose files can all be read"""
+        f = self.dir / "state.json"
+        hist = self.db.execute("select id, state from hist where id <= ? order by id desc", (self._cursor(),))
+        for i, text in itertools.chain([(None, f.read_bytes())] if f.exists() else [], hist):
+            try:
+                self.st, self.cfg = self._load(text)
+                self.rev = self.st.get("rev", 0)
+                self.state()
+            except Exception:
+                print(f"u1web: {'state.json' if i is None else f'undo step {i}'} can't be used:", file=sys.stderr)
+                traceback.print_exc()
+                self.st = None
+                continue
+            # ids of deleted objects and of other projects are not used again (steps from before 0.6 start at o1 each)
+            rows = self.db.execute("select state from hist")
+            self.st["next"] = max([self.st["next"], *(json.loads(s)["next"] for (s,) in rows)])
+            if i is not None:
+                self.db.execute("insert or replace into meta values ('cursor', ?)", (str(i),))
+                self._commit(record=False)
+            elif not self._cursor():  # no history yet
+                self._commit(label="start")
+            try:
+                self._gc()
+            except Exception:  # only costs disk space
+                traceback.print_exc()
+            return
+        self.new()
+
+    def _load(self, text):
+        """(state, config) of a stored state; raises when one of its files is missing or damaged"""
+        st = json.loads(text)
+        cfg = self._get_cfg(st["cfg_id"])
+        st["bed"] = threemf.bed(cfg)
+        st.setdefault("locks", {})
+        for o in st["objects"]:
+            self.geos[o["gid"]]
+            if o.get("lock"):  # before 0.6 a lock was kept in its object
+                st["locks"][o["id"]] = o.pop("lock")
+        return st, cfg
 
     # ---------- persistence / history / broadcast
+    @contextlib.contextmanager
+    def _edit(self):
+        """all or nothing: when anything inside fails, the session is as it was before (may be nested)"""
+        with self.lock:
+            old, dirty = (copy.deepcopy(self.st), self.cfg, self.rev, self.edits), set(self.dirty)
+            try:
+                yield
+            except BaseException:
+                self.db.rollback()
+                self.st, self.cfg, self.rev, self.edits = old
+                for gid in self.dirty - dirty:
+                    self.geos.pop(gid, None)
+                    self._vcache.pop(gid, None)
+                self.dirty = dirty
+                raise
+
     def _put_cfg(self, cfg):
         import hashlib
 
@@ -266,94 +340,112 @@ class Session:
         cid = hashlib.sha1(b).hexdigest()[:12]
         p = self.geos.d / f"c-{cid}.json"
         if not p.exists():
-            p.write_bytes(b)
+            write_file(p, b)
         return cid
 
     def _get_cfg(self, cid):
-        return json.loads((self.geos.d / f"c-{cid}.json").read_text())
+        return threemf.repair(json.loads((self.geos.d / f"c-{cid}.json").read_bytes()))
+
+    def _user_file(self, name, new=None):
+        """read (or write) one of the user's own preset files. An unreadable one is set aside, not written over"""
+        p = self.dir / name
+        if new is not None:
+            return write_file(p, json.dumps(new, indent=1).encode())
+        with self.lock:
+            try:
+                return json.loads(p.read_bytes()) if p.exists() else {}
+            except ValueError:
+                p.replace(p.with_name(name + ".damaged"))
+                print(f"u1web: {name} is damaged, kept as {name}.damaged", file=sys.stderr)
+                return {}
 
     def _cursor(self):
         r = self.db.execute("select v from meta where k='cursor'").fetchone()
         return int(r[0]) if r else 0
 
     def _commit(self, geo_changed=False, label=None, record=True):
+        """store the state as it is now and send it to every window. Call it last in an op, inside _edit: a state that
+        can't be written or shown fails here, before anything is kept"""
         import time
 
         label = label or getattr(self, "_label", None)
         for gid in list(self.dirty):
             if gid in self.geos:
                 self.geos.persist(gid)
-        self.dirty.clear()
         if record and self.st.get("result") and not str(label or "").startswith("open "):
             self.st["result"] = dict(self.st["result"], stale=True)  # the plate changed since slicing
         self.st["wipe"]["need"] = [self.needs_tower(self.on_plate(p)) for p in range(1, self.nplates() + 1)]
         self.rev += 1
         self.edits += record
         self.st["rev"] = self.rev
-        (self.dir / "state.json").write_text(json.dumps(self.st))
+        cur, snap = self._cursor(), json.dumps(dict(self.st, result=None, locks={}))  # locks aren't undoable
         if record:  # new edit after an undo drops the redo branch
-            cur = self._cursor()
             self.db.execute("delete from hist where id > ?", (cur,))
-            snap = dict(
-                self.st, result=None, objects=[{k: v for k, v in o.items() if k != "lock"} for o in self.st["objects"]]
-            )  # locks aren't undoable
             new = self.db.execute(
-                "insert into hist(state, label, ts) values (?, ?, ?)", (json.dumps(snap), label or "edit", time.time())
+                "insert into hist(state, label, ts) values (?, ?, ?)", (snap, label or "edit", time.time())
             ).lastrowid
             self.db.execute("insert or replace into meta values ('cursor', ?)", (str(new),))
             self.db.execute("delete from hist where id <= ?", (new - self.HISTORY,))
-            self.db.commit()
-        self._push()
+        else:  # no step of its own (saved under a new name, tower measured...): coming back to this step keeps it
+            self.db.execute("update hist set state = ? where id = ?", (snap, cur))
+        for o in self.st["objects"]:
+            if not any(p["verts"] for p in self.geos[o["gid"]]["parts"]):
+                raise ValueError(f"{o['name']} is empty: it has no triangles")
+        text = json.dumps(self.state(), allow_nan=False)
+        write_file(self.dir / "state.json", json.dumps(self.st).encode())
+        self.db.commit()
+        self.dirty.clear()
+        gids = {o["gid"] for o in self.st["objects"]}
+        self.geos.keep(gids)
+        self._vcache = {g: v for g, v in self._vcache.items() if g in gids}
+        self._push(text)
 
-    def _push(self):
+    def _push(self, s=None):
         """send the state to every window. When it can't be built they keep their connection and get the next one"""
         try:
-            s = json.dumps(self.state())  # text, made under the lock: the lists inside keep changing with later edits
+            s = s or json.dumps(self.state())  # text, made under the lock: the lists inside keep changing later
         except Exception:
             return traceback.print_exc()
         for f in list(self.listeners):
             f(s)
 
     def _step(self, direction):
-        cur = self._cursor()
-        q = (
-            "select id, state, label from hist where id < ? order by id desc limit 1"
-            if direction < 0
-            else "select id, state, label from hist where id > ? order by id limit 1"
-        )
-        row = self.db.execute(q, (cur,)).fetchone()
-        if not row:
-            raise ValueError("nothing to " + ("undo" if direction < 0 else "redo"))
-        undone = self.db.execute("select label from hist where id = ?", (cur,)).fetchone()
-        st = json.loads(row[1])
-        res = self.st.get("result") if st.get("proj") == self.st.get("proj") else None  # not another project's slice
-        st["result"] = dict(res, stale=True) if res else None  # undo/redo changes the plate too
-        st["gap"] = self.gap()
-        locks = {o["id"]: o["lock"] for o in self.st["objects"] if o.get("lock")}
-        for o in st["objects"]:
-            if o["id"] in locks:
-                o["lock"] = locks[o["id"]]
-        if st.get("cfg_id") != self.st.get("cfg_id"):
-            self.cfg = self._get_cfg(st["cfg_id"])
-        self.st = st
-        self._vcache = {}
-        self.db.execute("insert or replace into meta values ('cursor', ?)", (str(row[0]),))
-        self.db.commit()
-        self.edits += 1
-        self._commit(record=False)
-        return {
-            "ok": True,
-            "rev": self.rev,
-            "msg": ("undo: " + (undone[0] if undone else "")) if direction < 0 else ("redo: " + row[2]),
-        }
+        with self._edit():
+            cur = self._cursor()
+            q = (
+                "select id, state, label from hist where id < ? order by id desc"
+                if direction < 0
+                else "select id, state, label from hist where id > ? order by id"
+            )
+            for row in self.db.execute(q, (cur,)):
+                try:
+                    st, cfg = self._load(row[1])
+                    break
+                except Exception:  # one of its files is damaged: take the next step
+                    traceback.print_exc()
+            else:
+                raise ValueError("nothing to " + ("undo" if direction < 0 else "redo"))
+            undone = self.db.execute("select label from hist where id = ?", (cur,)).fetchone()
+            crossed = (undone[0] if undone else "") if direction < 0 else row[2]
+            now = self.st
+            st.update(result=None, gap=self.gap(), locks=now["locks"], next=max(st["next"], now["next"]))
+            if st.get("proj") == now.get("proj") and not crossed.startswith("open "):  # the same project
+                st.update(name=now["name"], file=now.get("file"))
+                if now.get("result"):
+                    st["result"] = dict(now["result"], stale=True)  # undo/redo changes the plate too
+            if st["cfg_id"] != now["cfg_id"]:
+                self.cfg = cfg
+            self.st = st
+            self.db.execute("insert or replace into meta values ('cursor', ?)", (str(row[0]),))
+            self.edits += 1
+            self._commit(record=False)
+            return {"ok": True, "rev": self.rev, "msg": ("undo: " if direction < 0 else "redo: ") + crossed}
 
     def undo(self):
-        with self.lock:
-            return self._step(-1)
+        return self._step(-1)
 
     def redo(self):
-        with self.lock:
-            return self._step(+1)
+        return self._step(+1)
 
     def history(self, n=20):
         cur = self._cursor()
@@ -373,17 +465,21 @@ class Session:
         cids.add(self.st.get("cfg_id"))
         shapes = set()
         for p in self.geos.d.glob("g-*.pkl"):
-            gid = p.stem[2:]
-            if gid in gids:
-                shapes.add(pickle.loads(p.read_bytes())["shape"])
-            else:
+            if p.stem[2:] not in gids:
                 p.unlink()
+                continue
+            try:
+                shapes.add(pickle.loads(p.read_bytes())["shape"])
+            except Exception as e:  # undo skips the steps that need it
+                print(f"u1web: {p.name} is damaged ({e})", file=sys.stderr)
         for p in self.geos.d.glob("s-*.pkl"):
             if p.stem[2:] not in shapes:
                 p.unlink()
         for p in self.geos.d.glob("c-*.json"):
             if p.stem[2:] not in cids:
                 p.unlink()
+        for p in self.geos.d.glob("*.tmp"):  # a write that was cut off
+            p.unlink()
 
     def _rebase_u1(self):
         """A project imported from another slicer/printer (e.g. Bambu X1C) keeps that machine's settings: a U1 profile
@@ -391,7 +487,7 @@ class Session:
         keeping the filament count, colours and materials (re-matched to U1 presets)."""
         if self.cfg.get("printer_model") == "Snapmaker U1":
             return
-        cfg = threemf.fit_flush(grow_cfg(json.loads(threemf.BASE), len(self.st["filaments"])))
+        cfg = threemf.fit_flush(threemf.resize_slots(json.loads(threemf.BASE), len(self.st["filaments"])))
         cfg = dict(cfg, filament_colour=[f["colour"] for f in self.st["filaments"]])
         for i, f in enumerate(self.st["filaments"]):
             p = f.get("preset") if f.get("preset") in FILAMENTS else match_preset(f["type"])
@@ -421,8 +517,7 @@ class Session:
         ref = (
             self.st.get("profile_ov", self.st["overrides"]) if self.st.get("profile") else {}
         )  # no ref (old state) = unmodified
-        user = self._profiles()["global"]
-        if name not in PRESETS and name not in user:
+        if name not in PRESETS and name not in self._profiles()["global"]:
             return None, bool(self.st["overrides"])
         return name, self.st["overrides"] != ref
 
@@ -440,9 +535,12 @@ class Session:
             s["gap"] = self.gap()
             s["profile"], s["profile_modified"] = self.profile_status()
             s["my_changes"] = self.my_changes()
+            s["profiles_rev"] = self._profiles()["rev"]
+            locks = s.pop("locks")
             s["objects"] = [
                 dict(
                     o,
+                    **({"lock": locks[o["id"]]} if o["id"] in locks else {}),
                     parts=[
                         {"name": p["name"], "type": p.get("type", "normal_part")} for p in self.geos[o["gid"]]["parts"]
                     ],
@@ -458,24 +556,13 @@ class Session:
             s["can_redo"] = bool(self.db.execute("select 1 from hist where id > ?", (cur,)).fetchone())
             return s
 
-    @staticmethod
-    def _mesh_key(p):
-        """id of a part's mesh for browser caching: mesh edits always assign new verts/tris lists (never mutate),
-        so the key lives as long as both lists are the same objects; copies made by own_geo share it"""
-        import uuid
-
-        k = p.get("_k")
-        if not k or k[0] is not p["verts"] or k[1] is not p["tris"]:
-            k = p["_k"] = (p["verts"], p["tris"], uuid.uuid4().hex[:12])
-        return k[2]
-
     def geo(self, gid, have=()):
         """have = mesh keys the browser already holds: those parts come without "pos" (moving a modifier inside a
         1.8M-triangle model must not resend the 88 MB model)"""
         g = self.geos[gid]
         out = []
         for p in g["parts"]:
-            k = self._mesh_key(p)
+            k = mesh_key(p)
             d = {"name": p["name"], "type": p.get("type", "normal_part"), "key": k, "paint": self._paint_b64(p)}
             if k not in have:
                 d["pos"] = threemf.pos_b64(p["verts"], p["tris"])
@@ -541,9 +628,8 @@ class Session:
         self.dirty.add(gid)
 
     # ---------- loading
-    def load_scene(self, ui, geos, name):
-        import uuid
-
+    def load_scene(self, ui, geos, name, path=None):
+        """path = the project's own file in the models folder: Save may write it without asking"""
         tag = uuid.uuid4().hex[:6]  # gids must be unique across loads: browsers cache geometry by gid
         for g, v in geos.items():
             self._put_geo(f"{tag}{g}", v)
@@ -551,7 +637,7 @@ class Session:
             o["gid"] = f"{tag}{o['gid']}"
         self.cfg = ui.pop("cfg")
         self._vcache = {}
-        n = 0
+        n = self.st["next"] if self.st else 0  # object ids are never used again, not even in another project
         objs = []
         for o in ui["objects"]:
             n += 1
@@ -565,6 +651,7 @@ class Session:
                     "cfg": o.get("cfg", {}),
                     "pcfg": o.get("pcfg") or [{} for _ in o["parts"]],
                     "plate": o.get("plate", 1),
+                    **({"role": o["role"]} if o.get("role") else {}),
                 }
             )
         w = ui["wipe"]
@@ -576,6 +663,8 @@ class Session:
             "rev": self.rev,
             "proj": tag,  # which project a slice belongs to
             "name": Path(name).stem if name != "new" else "",
+            "file": path,
+            "locks": self.st["locks"] if self.st else {},  # an undo may bring the locked object back
             "bed": ui["bed"],
             "filaments": ui["filaments"],
             "wipe": w,
@@ -590,56 +679,53 @@ class Session:
         }
         self.fix_wipe()
         self._commit(True, label=f"open {name}")
+        self.geos.keep({o["gid"] for o in objs}, shapes=False)
 
-    def open(self, data, name):
-        with self.lock:
+    def open(self, data, name, path=None):
+        with self._edit():
             try:
                 ui, geos = threemf.parse(data)
             except Exception as e:
                 raise ValueError(f"{name} could not be opened ({str(e) or type(e).__name__})") from e
-            self.load_scene(ui, geos, name)
+            self.load_scene(ui, geos, name, path)
 
     def new(self):
-        with self.lock:
+        with self._edit():
             self.load_scene(threemf.new_scene(), {}, "new")
 
     def add(self, data, name, plate=None, files=None):
         """STL or 3MF (or `files` = [(data, name), ...] in one undo step) -> new objects, then arrange.
         A file that fails to parse is skipped and listed in self.add_skipped as (name, reason) when there are
         several."""
-        with self.lock:
+        with self._edit():
             files = files or [(data, name)]
-            plate = int(plate or 1)
-            ids, added, notes, self.add_skipped = [], [], [], []
+            plate = self._plate(plate or 1)
+            ids, notes, self.add_skipped = [], [], []
             for d, n in files:
-                had = len(self.st["objects"])
                 try:
-                    a, note = self._add_one(d, n, plate)
+                    with self._edit():
+                        a, note = self._add_one(d, n, plate)
                 except Exception as e:
-                    del self.st["objects"][had:]
                     if len(files) == 1:
                         raise ValueError(f"{n} could not be read ({str(e) or type(e).__name__})") from e
                     self.add_skipped.append((n, "broken or empty model, could not be read"))
                     continue
-                added += a
                 ids += [o["id"] for o in a]
                 if note:
                     notes.append(note if len(files) == 1 else f"{n}: {note}")
-            if not added:
+            if not ids:
                 raise ValueError("nothing could be added")
             self.add_msg = "colours: " + "; ".join(notes) if notes else None
-            self.arrange(commit=False, plate=added[0]["plate"])
+            self.arrange(commit=False, plate=plate)
             self._label = f"add {name}"
             self._commit(True)
             return ids
 
     def _add_one(self, data, name, plate):
-        import uuid
-
         if name.lower().endswith(".stl"):
             gid = "x" + uuid.uuid4().hex[:6]
             self._put_geo(gid, threemf.load_stl(data, Path(name).stem))
-            new = [(gid, Path(name).stem, [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0], [1], {})]
+            new = [(gid, Path(name).stem, [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0], [1], {}, None)]
         else:
             ui, geos = threemf.parse(data)
             file_pal = [f["colour"] for f in ui["filaments"]]
@@ -649,13 +735,15 @@ class Session:
             for g, v in geos.items():
                 self._put_geo(ren[g], v)
             new = [
-                (ren[o["gid"]], o["name"], o["m"], [p["extruder"] for p in o["parts"]], o.get("cfg", {}))
+                (ren[o["gid"]], o["name"], o["m"], [p["extruder"] for p in o["parts"]], o.get("cfg", {}), o.get("role"))
                 for o in ui["objects"]
             ]
         added = []
-        for gid, nm, m, ext, cfg in new:
+        for gid, nm, m, ext, cfg, role in new:
             o = self._new_obj(gid, nm, m, ext, cfg)
-            o["plate"] = min(plate, self.nplates())
+            o["plate"] = plate
+            if role:
+                o["role"] = role
             self.drop(o)
             added.append(o)
         if name.lower().endswith(".stl"):
@@ -692,8 +780,13 @@ class Session:
 
     # ---------- profiles (a library outside the undo history; applying one is an undoable edit)
     def _profiles(self):
-        p = self.dir / "profiles.json"
-        return json.loads(p.read_text()) if p.exists() else {"global": {}, "object": {}}
+        """rev counts the changes: the windows reload the list when it grows"""
+        return {"global": {}, "object": {}, "rev": 0} | self._user_file("profiles.json")
+
+    def _put_profiles(self, u):
+        u["rev"] += 1
+        self._user_file("profiles.json", u)
+        self._push()
 
     def profiles(self):
         u = self._profiles()
@@ -720,49 +813,97 @@ class Session:
                 }
             else:
                 o = self.obj(oid)
-                src = o["cfg"] if part is None else self.pcfg(o)[int(part)]
+                src = o["cfg"] if part is None else self.pcfg(o)[self.part_index(o, part)]
                 vals = {k: v for k, v in src.items() if k not in NO_PROFILE}
                 if not vals:
                     raise ValueError(f"this {'object' if part is None else 'part'} has no own settings to save")
             u = self._profiles()
             u.setdefault(kind, {})[name] = vals
-            (self.dir / "profiles.json").write_text(json.dumps(u, indent=1))
+            self._put_profiles(u)
+            if kind == "global":  # it is the profile in use now, and nothing differs from it
+                with self._edit():
+                    ov = {k: v for k, v in self.st["overrides"].items() if k not in NO_PROFILE}
+                    self.st.update(profile=name, profile_ov=ov)
+                    self._commit(record=False)
             return {"ok": True, "msg": f"saved {kind} profile '{name}' ({len(vals)} settings)"}
 
     def fil_presets(self):
         """built-in Orca filament presets + the user's own (filaments.user.json)"""
-        p = self.dir / "filaments.user.json"
-        return {**FILAMENTS, **(json.loads(p.read_text()) if p.exists() else {})}
+        u = self._user_file("filaments.user.json")
+        return {**FILAMENTS, **{n: v for n, v in u.items() if v.get("filament_type")}}  # empty: saved from "slot 0"
 
     def filament_save(self, i, name):
         """save project filament slot i (1-based) as the user's preset `name` and label the slot with it"""
-        name = (name or "").strip()
-        if not name:
-            raise ValueError("preset needs a name")
-        if name in FILAMENTS:
-            raise ValueError(f"'{name}' is a built-in preset — pick another name")
-        p = self.dir / "filaments.user.json"
-        u = json.loads(p.read_text()) if p.exists() else {}
         with self.lock:
-            v = slot_values(self.cfg, int(i) - 1)
+            name = (name or "").strip()
+            if not name:
+                raise ValueError("preset needs a name")
+            if name in FILAMENTS:
+                raise ValueError(f"'{name}' is a built-in preset — pick another name")
+            i = self._filament(i, mixes=False)
+            v = slot_values(self.cfg, i - 1)
             v["filament_settings_id"] = [name]
-        u[name] = v
-        p.write_text(json.dumps(u, indent=0))
-        return self.op({"op": "set_filament_preset", "filament": int(i), "preset": name})
+            self._user_file("filaments.user.json", {**self._user_file("filaments.user.json"), name: v})
+            return self.op({"op": "set_filament_preset", "filament": i, "preset": name})
 
     def filament_delete(self, name):
-        p = self.dir / "filaments.user.json"
-        u = json.loads(p.read_text()) if p.exists() else {}
-        u.pop(name, None)
-        p.write_text(json.dumps(u, indent=0))
-        return {"ok": True, "msg": f"deleted '{name}'"}
+        with self.lock:
+            u = self._user_file("filaments.user.json")
+            u.pop(name, None)
+            self._user_file("filaments.user.json", u)
+            return {"ok": True, "msg": f"deleted '{name}'"}
 
     def profile_delete(self, kind, name):
         with self.lock:
             u = self._profiles()
             u.get(kind, {}).pop(name, None)
-            (self.dir / "profiles.json").write_text(json.dumps(u, indent=1))
+            self._put_profiles(u)
             return {"ok": True, "msg": f"deleted '{name}'"}
+
+    # ---------- numbers from outside: every op checks them here
+    @staticmethod
+    def _int(v, what):
+        try:
+            if isinstance(v, bool) or float(v) % 1:
+                raise ValueError
+            return int(float(v))
+        except (TypeError, ValueError, OverflowError):
+            raise ValueError(f"{what} must be a whole number, not {v!r}") from None
+
+    def _filament(self, v, mixes=True, none=False):
+        """a filament number: 1-based, the mixes follow the physical ones; none: 0 = no filament is allowed too"""
+        i, n = self._int(v, "filament"), len(self.st["filaments"])
+        top = n + (len(self.mixes()) if mixes else 0)
+        if not (0 if none else 1) <= i <= top:
+            raise ValueError(f"filament {i} does not exist (the project has 1 to {top})")
+        return i
+
+    def _plate(self, v, new=False):
+        """a plate number, 1-based; new: the one after the last is allowed too"""
+        p = self._int(v, "plate")
+        if not 1 <= p <= self.nplates() + new:
+            raise ValueError(f"plate {p} does not exist")
+        return p
+
+    def part_index(self, o, part):
+        """index (0-based) or name of a part of o -> its index"""
+        parts = self.geos[o["gid"]]["parts"]
+        if isinstance(part, str) and not part.isdigit():
+            hit = [i for i, p in enumerate(parts) if p["name"].lower() == part.lower()]
+            if not hit:
+                raise KeyError(f"part '{part}' not found in {o['name']}")
+            return hit[0]
+        i = self._int(part, "part")
+        if not 0 <= i < len(parts):
+            raise ValueError(f"{o['name']} has no part {i} (its parts are 0 to {len(parts) - 1})")
+        return i
+
+    @staticmethod
+    def _colour(v):
+        m = re.fullmatch(r"(#[0-9A-Fa-f]{6})([0-9A-Fa-f]{2})?", str(v))
+        if not m:
+            raise ValueError(f"bad colour '{v}': #RRGGBB expected")
+        return m[1].upper()
 
     # ---------- geometry helpers
     def obj(self, ref):
@@ -847,10 +988,11 @@ class Session:
     def set_transform(self, o, x=None, y=None, rot=None, scale=None, z=None):
         """absolute placement: x/y = bbox centre, z = bottom height (None keeps it);
         rot = degrees about Z or [rx, ry, rz];
-        scale = uniform % or [sx, sy, sz] %; None inside a list keeps that axis"""
+        scale = uniform % or [sx, sy, sz] %; None inside a list keeps that axis. What isn't given stays exactly as is"""
+        x, y, z = (None if v is None else float(v) for v in (x, y, z))
         b = self.bbox(o)
         cx, cy, z0 = (b[0] + b[1]) / 2, (b[2] + b[3]) / 2, b[4]
-        r0, s0 = self.decompose(o)
+        r0, s0 = was = self.decompose(o)
         if rot is not None:
             r0 = (
                 [v if w is None else float(w) for v, w in zip(r0, rot)]
@@ -860,8 +1002,9 @@ class Session:
         if scale is not None:
             sc = scale if isinstance(scale, (list, tuple)) else [scale] * 3
             s0 = [v if w is None or float(w) <= 0 else float(w) / 100 for v, w in zip(s0, sc)]
-        o["m"][:9] = self.compose(r0, s0)
-        b = self.bbox(o)
+        if (r0, s0) != was:
+            o["m"][:9] = self.compose(r0, s0)
+            b = self.bbox(o)
         self.translate(
             o,
             (cx if x is None else x) - (b[0] + b[1]) / 2,
@@ -878,8 +1021,6 @@ class Session:
     def own_geo(self, o, fresh=False, new_shape=False):
         """copy-on-write. Geometries are immutable once committed (undo snapshots point at them), so every edit gets a
         new gid: paint/rename keep the shape (no mesh copy), part add/remove/subdivide get a new shape."""
-        import uuid
-
         g = self.geos[o["gid"]]
         gid = "c" + uuid.uuid4().hex[:10]
         self._put_geo(
@@ -908,14 +1049,6 @@ class Session:
             x, y, z = x - t[0], y - t[1], z - t[2]
             out.append(tuple(x * inv[0][j] + y * inv[1][j] + z * inv[2][j] for j in range(3)))
         return out
-
-    def part_index(self, o, part):
-        if isinstance(part, int) or str(part).isdigit():
-            return int(part)
-        hit = [i for i, p in enumerate(self.geos[o["gid"]]["parts"]) if p["name"].lower() == str(part).lower()]
-        if not hit:
-            raise KeyError(f"part '{part}' not found in {o['name']}")
-        return hit[0]
 
     def _region_cls(self, o, r):
         """paint_region selectors -> (classifier in object-local coords, per-triangle normal filter).
@@ -1446,6 +1579,7 @@ class Session:
         "set_filament_colour": "filament colour",
         "rebase_u1": "convert to U1 settings",
         "set_filament_count": "filament count",
+        "set_filament": "filament settings",
         "set_filament_preset": "filament preset",
         "set_filament_temps": "filament temperatures",
         "set_filament_values": "filament settings",
@@ -1461,20 +1595,68 @@ class Session:
 
     def _check_lock(self, r):
         """objects checked out (MCP) can only be changed with the checkout token"""
-        if r["op"] == "arrange":
+        if r["op"] in ("arrange", "release"):
             return
-        ids = [r[k] for k in ("id", "src", "into") if r.get(k)]
-        for ref in ids:
+        for ref in [r[k] for k in ("id", "src", "into") if r.get(k)]:
             o = self.obj(ref)
-            lk = o.get("lock")
-            if lk and r.get("token") != lk["token"] and r["op"] not in ("release",):
+            lk = self.st["locks"].get(o["id"])
+            if lk and r.get("token") != lk["token"]:
                 raise ValueError(f"{o['name']} is checked out by {lk['by']} — check it in or release it first")
 
+    def _held(self, r):
+        """the objects that op r must leave as they are, because someone else has them checked out: {(name, by, all but
+        its place)}. An op on the whole scene is refused when it changes one of them"""
+        return {
+            (o["name"], lk["by"], json.dumps({k: v for k, v in o.items() if k not in ("m", "plate")}, sort_keys=True))
+            for o in self.st["objects"]
+            if (lk := self.st["locks"].get(o["id"])) and r.get("token") != lk["token"]
+        }
+
+    # one filament slot (i is 0-based); used by the ops of the filament dialog and by the colour sync
+    @staticmethod
+    def _put_obj_settings(cur, r):
+        """r["settings"] = changes to the object's or part's own settings `cur` (null takes one off), r["cfg"] = all"""
+        new = check_settings(r.get("cfg"), threemf.OBJ_SETTINGS, cur, "a per-object setting")
+        new |= check_settings(r.get("settings"), threemf.OBJ_SETTINGS, cur, "a per-object setting")
+        if "cfg" in r:
+            cur.clear()
+        merge_settings(cur, new)
+
+    def _use_cfg(self, cfg):
+        self.cfg = cfg
+        self.st["cfg_id"] = self._put_cfg(cfg)
+
+    def _put_colours(self, colours):
+        """colours of the first slots; None keeps a slot's"""
+        for f, c in zip(self.st["filaments"], colours):
+            if c:
+                f["colour"] = self._colour(c)
+        self._use_cfg(dict(self.cfg, filament_colour=[f["colour"] for f in self.st["filaments"]]))
+
+    def _put_preset(self, i, name):
+        fp = self.fil_presets()
+        if name not in fp:
+            raise ValueError(f"unknown filament preset '{name}'")
+        cfg = filament_preset(self.cfg, i, fp[name])
+        self._use_cfg(cfg)
+        self.st["filaments"][i].update(type=cfg["filament_type"][i], preset=name)
+        first = sum(map(int, cfg["filament_flow_step_size"][:i]))  # flow variants are interleaved
+        return f"{name} ({cfg['nozzle_temperature'][first]} °C)"
+
+    def _put_values(self, i, vals):
+        cfg = set_filament_values(self.cfg, i, vals)
+        self._use_cfg(cfg)
+        self.st["filaments"][i]["type"] = cfg["filament_type"][i]
+        now = slot_values(cfg, i)
+        return ", ".join(f"{k} = {now[k][0]}" for k in vals if "plate_temp" not in k or k == "hot_plate_temp")
+
     def op(self, r):
-        with self.lock:
+        """one edit = one undo step; when it raises, nothing at all has changed"""
+        with self._edit():
             k = r["op"]
             msg = None
             self._check_lock(r)
+            held = self._held(r)
             name = self.obj(r["id"])["name"] if r.get("id") else ""
             self._label = f"{self.LABELS.get(k, k)}{' · ' + name if name else ''}"
             if k == "clear_result":  # discard the last slice (not undoable, it isn't plate state)
@@ -1487,32 +1669,34 @@ class Session:
                 return {"ok": True, "rev": self.rev, "msg": f"Arrange leaves {self.gap():g} mm between objects"}
             if k == "checkout":  # lock + export the object for external editing
                 import secrets
+                import time
 
-                o = self.obj(r["id"])
-                if o.get("lock"):
-                    raise ValueError(f"'{o['name']}' is already checked out by {o['lock']['by']}")
+                o, locks = self.obj(r["id"]), self.st["locks"]
+                if o["id"] in locks:
+                    raise ValueError(f"'{o['name']}' is already checked out by {locks[o['id']]['by']}")
                 token = secrets.token_hex(6)
                 d = self.dir / "checkout"
                 d.mkdir(exist_ok=True)
+                used = {lk["path"] for lk in locks.values()}
+                for f in d.glob("*.3mf"):  # every checkout has its own file: an agent's work is never written over
+                    if str(f) not in used and time.time() - f.stat().st_mtime > 30 * 86400:
+                        f.unlink()
                 safe = re.sub(r"[^\w.-]+", "_", o["name"])
-                path = d / f"{safe}-{o['id']}.3mf"
-                path.write_bytes(threemf.build(self.cfg, self.geos, [self._build_obj(o)]))
-                import time
-
-                o["lock"] = {"token": token, "by": r.get("by", "MCP"), "since": time.time(), "path": str(path)}
+                path = d / f"{safe}-{o['id']}-{token}.3mf"
+                write_file(path, threemf.build(self.cfg, self.geos, [self._build_obj(o)]))
+                locks[o["id"]] = {"token": token, "by": r.get("by", "MCP"), "since": time.time(), "path": str(path)}
                 self._commit(record=False)
                 return {"ok": True, "token": token, "path": str(path), "object": o["id"]}
             if k == "release":  # unlock without changes (token, or force)
                 o = self.obj(r["id"])
-                lk = o.get("lock")
+                lk = self.st["locks"].pop(o["id"], None)
                 if lk and not r.get("force") and r.get("token") != lk["token"]:
                     raise ValueError("wrong token (use force to break the lock)")
-                o.pop("lock", None)
                 self._commit(record=False)
                 return {"ok": True, "rev": self.rev, "msg": f"{o['name']} released"}
             if k == "checkin":  # replace geometry/paint from the edited 3MF, keep transform + settings
                 o = self.obj(r["id"])
-                lk = o.get("lock")
+                lk = self.st["locks"].pop(o["id"], None)
                 if not lk or r.get("token") != lk["token"]:
                     raise ValueError("object is not checked out with this token")
                 data = Path(r.get("path") or lk["path"]).read_bytes()
@@ -1523,9 +1707,9 @@ class Session:
                 ng = geos[no["gid"]]
                 if not any(p.get("type", "normal_part") == "normal_part" for p in ng["parts"]):
                     raise ValueError("no solid part in the checked-in object")
-                old_pc = {p["name"]: c for p, c in zip(self.geos[o["gid"]]["parts"], self.pcfg(o))}
-                import uuid
-
+                old_pc, bottom = {}, self.bbox(o)[4]
+                for p, c in zip(self.geos[o["gid"]]["parts"], self.pcfg(o)):
+                    old_pc.setdefault(p["name"], []).append(c)  # parts of the same name go by their order
                 gid = "k" + uuid.uuid4().hex[:10]
                 ng["name"] = o["name"]
                 ng["shape"] = None
@@ -1534,13 +1718,19 @@ class Session:
                 self._vcache.pop(gid, None)
                 o["ext"] = [p["extruder"] for p in no["parts"]]
                 o["pcfg"] = [
-                    old_pc.get(p["name"], c) or c
+                    (old_pc[p["name"]].pop(0) if old_pc.get(p["name"]) else None) or c
                     for p, c in zip(ng["parts"], no.get("pcfg") or [{} for _ in ng["parts"]])
                 ]
+                top = len(self.st["filaments"]) + len(self.mixes())
+                bad = sorted(i for i in self.used_filaments([o]) if i > top)
+                if bad:  # e.g. the mix was removed in the meantime
+                    raise ValueError(
+                        f"the file uses filament {bad[0]}, the project has 1 to {top}: correct the file (extruder, "
+                        "paint_color) or add the mix again, then check it in"
+                    )
                 if r.get("use_file_transform"):
                     o["m"] = no["m"]
-                o.pop("lock", None)
-                self.drop(o)
+                self.translate(o, dz=bottom - self.bbox(o)[4])
                 self.fix_wipe()
                 self._commit(True)
                 return {
@@ -1582,7 +1772,7 @@ class Session:
                     o = self.obj(r["id"])
                     vals = {k: v for k, v in vals.items() if k in threemf.OBJ_SETTINGS}
                     if r.get("part") is not None:  # one volume (e.g. the TPU body of a PLA+TPU object)
-                        pi = int(r["part"])
+                        pi = self.part_index(o, r["part"])
                         pc = self.pcfg(o)
                         pc[pi] = {**pc[pi], **vals}
                         o["pcfg"] = pc
@@ -1603,18 +1793,19 @@ class Session:
                 if len(fs) > n:  # e.g. a 2-colour project mapped onto the printer's 4 slots: add slots first
                     if self.mixes():  # mix ids sit after the physical ids and would shift
                         raise ValueError(f"project has {n} filaments and mixes, got {len(fs)}")
-                    self.cfg = grow_cfg(self.cfg, len(fs))
+                    self.cfg = threemf.resize_slots(self.cfg, len(fs))
                     self.st["filaments"] += [dict(self.st["filaments"][-1]) for _ in range(len(fs) - n)]
                     n = len(fs)
                 rows, new = [], {}
                 for old, opt in r["map"].items():
-                    new[int(old)] = int(opt["ext"]) if opt["kind"] == "phys" else self._mix_id(rows, opt_recipe(opt))
-                for i, f in enumerate(fs):
-                    self.st["filaments"][i]["colour"] = f["colour"].upper()
-                cfg = dict(self.cfg)
-                cfg["filament_colour"] = [f["colour"] for f in self.st["filaments"]]
-                self.cfg = cfg
-                self.st["cfg_id"] = self._put_cfg(cfg)
+                    if opt["kind"] == "phys":
+                        new[int(old)] = self._filament(opt["ext"], mixes=False)
+                    else:
+                        rec = opt_recipe(opt)
+                        for x in rec[0]:
+                            self._filament(x, mixes=False)
+                        new[int(old)] = self._mix_id(rows, rec)
+                self._put_colours([f["colour"] for f in fs])
                 self.st["mix"] = ";".join(encode_mix(*r_) for r_ in rows)
                 self._remap(self.st["objects"], lambda e: new.get(e, e if e <= n else 1))
                 msg = f"colours mapped: {len(new)} model colours -> {n} filaments" + (
@@ -1622,26 +1813,19 @@ class Session:
                 )
             elif k == "set_filaments":  # e.g. synced from the printer's RFID: [{colour, type?}] per physical filament
                 fs = r["filaments"]
-                cfg = dict(self.cfg)
                 n = len(self.st["filaments"])
                 if len(fs) != n:
                     raise ValueError(f"project has {n} filaments, got {len(fs)}")
                 warn = []
-                for i, f in enumerate(fs):
-                    if f.get("colour"):
-                        self.st["filaments"][i]["colour"] = f["colour"].upper()
-                cfg["filament_colour"] = [f["colour"] for f in self.st["filaments"]]
+                self._put_colours([f.get("colour") for f in fs])
                 for i, f in enumerate(fs):  # different material loaded -> switch that slot's preset
                     if f.get("type") and f["type"] != self.st["filaments"][i]["type"]:
                         p = match_preset(f["type"], f.get("vendor", ""), f.get("sub_type", ""))
                         if p:
-                            cfg = filament_preset(cfg, i, p)
-                            self.st["filaments"][i].update(type=f["type"], preset=p)
+                            self._put_preset(i, p)
                             warn.append(f"{i + 1} → {p}")
                         else:
                             warn.append(f"{i + 1}: no U1 preset for {f['type']}")
-                self.cfg = cfg
-                self.st["cfg_id"] = self._put_cfg(cfg)
                 msg = "colours synced" + (" — material changed: " + "; ".join(warn) if warn else "")
             elif k == "rebase_u1":  # project from another printer (Bambu...): Orca rejects it with -51 on the U1
                 was = self.cfg.get("printer_model")
@@ -1652,71 +1836,57 @@ class Session:
                     else "already U1"
                 )
             elif k == "set_filament_count":  # {count: 1-4}; new slots clone the last one, removed ones fall back to 1
-                m, n = int(r["count"]), len(self.st["filaments"])
+                m, n = self._int(r["count"], "count"), len(self.st["filaments"])
                 if not 1 <= m <= 4:
                     raise ValueError("the U1 has 1-4 filament slots")
                 if m != n:
                     if self.mixes():
                         raise ValueError("remove the mixed colours first (their ids sit after the filaments)")
+                    self.cfg = threemf.resize_slots(self.cfg, m)
                     if m > n:
-                        self.cfg = grow_cfg(self.cfg, m)
                         self.st["filaments"] += [dict(self.st["filaments"][-1]) for _ in range(m - n)]
                     else:
-                        self.cfg = shrink_cfg(self.cfg, m)
                         del self.st["filaments"][m:]
                         self._remap(self.st["objects"], lambda e: e if e <= m else 1)
-                    self.cfg["filament_colour"] = [f["colour"] for f in self.st["filaments"]]
-                    self.st["cfg_id"] = self._put_cfg(self.cfg)
+                    self._put_colours([])
                 msg = f"{m} filaments"
+            elif k == "set_filament":  # the whole filament dialog: {filament: 1-based, preset?, colour?, values?}
+                i = self._filament(r["filament"], mixes=False) - 1
+                done = []
+                if r.get("preset"):
+                    done.append(self._put_preset(i, r["preset"]))
+                if r.get("colour"):
+                    self._put_colours([None] * i + [r["colour"]])
+                    done.append(f"colour {self.st['filaments'][i]['colour']}")
+                if r.get("values"):
+                    done.append(self._put_values(i, r["values"]))
+                if not done:
+                    raise ValueError("nothing to change: give colour, preset or values")
+                msg = f"filament {i + 1}: " + ", ".join(done)
             elif k == "set_filament_colour":  # {filament: 1-based, colour: '#rrggbb'}
-                i = int(r["filament"]) - 1
-                c = str(r["colour"]).upper()
-                if not 0 <= i < len(self.st["filaments"]) or not re.fullmatch(r"#[0-9A-F]{6}", c):
-                    raise ValueError("bad filament or colour")
-                self.st["filaments"][i]["colour"] = c
-                cfg = dict(self.cfg)
-                cfg["filament_colour"] = [f["colour"] for f in self.st["filaments"]]
-                self.cfg = cfg
-                self.st["cfg_id"] = self._put_cfg(cfg)
-                msg = f"filament {i + 1} colour {c}"
+                i = self._filament(r["filament"], mixes=False) - 1
+                self._put_colours([None] * i + [self._colour(r["colour"])])
+                msg = f"filament {i + 1} colour {self.st['filaments'][i]['colour']}"
             elif k == "set_filament_preset":  # {filament: 1-based, preset: Orca filament preset name}
-                i = int(r["filament"]) - 1
-                if not 0 <= i < len(self.st["filaments"]):
-                    raise ValueError(f"filament {i + 1} does not exist")
-                fp = self.fil_presets()
-                if r["preset"] not in fp:
-                    raise ValueError(f"unknown filament preset '{r['preset']}'")
-                cfg = filament_preset(self.cfg, i, fp[r["preset"]])
-                self.cfg = cfg
-                self.st["cfg_id"] = self._put_cfg(cfg)
-                self.st["filaments"][i].update(type=cfg["filament_type"][i], preset=r["preset"])
-                first = sum(map(int, cfg["filament_flow_step_size"][:i]))  # flow variants are interleaved
-                msg = f"filament {i + 1}: {r['preset']} ({cfg['nozzle_temperature'][first]} °C)"
+                i = self._filament(r["filament"], mixes=False) - 1
+                msg = f"filament {i + 1}: {self._put_preset(i, r['preset'])}"
             elif k in (
                 "set_filament_values",
                 "set_filament_temps",
             ):  # {filament, values: {key: v}} | {filament, nozzle?, bed?} °C
-                i = int(r["filament"]) - 1
+                i = self._filament(r["filament"], mixes=False) - 1
                 vals = dict(r.get("values") or {})
-                if r.get("nozzle"):
+                if r.get("nozzle") is not None:
                     vals.update(nozzle_temperature=r["nozzle"], nozzle_temperature_initial_layer=r["nozzle"])
-                if r.get("bed"):
+                if r.get("bed") is not None:
                     vals.update(
                         {x: r["bed"] for x in self.cfg if x.endswith(("plate_temp", "plate_temp_initial_layer"))}
                     )
-                cfg = set_filament_values(self.cfg, i, vals)
-                self.cfg = cfg
-                self.st["cfg_id"] = self._put_cfg(cfg)
-                msg = f"filament {i + 1}: " + ", ".join(
-                    f"{k} = {v}" for k, v in vals.items() if "plate_temp" not in k or k == "hot_plate_temp"
-                )
+                msg = f"filament {i + 1}: {self._put_values(i, vals)}"
             elif (
                 k == "replace_colour"
             ):  # every use of filament `from` (parts + paint) -> `to`; scoped to object `id` if given
-                a, b = int(r["from"]), int(r["to"])
-                tot = len(self.st["filaments"]) + len(self.mixes())
-                if not 1 <= b <= tot:
-                    raise ValueError(f"filament {b} does not exist")
+                a, b = self._int(r["from"], "from"), self._filament(r["to"])
                 objs = [self.obj(r["id"])] if r.get("id") else self.st["objects"]
                 if a not in self.used_ids(objs):
                     raise ValueError(f"filament {a} is not used" + (" by this object" if r.get("id") else ""))
@@ -1724,18 +1894,18 @@ class Session:
                 msg = f"colour {a} -> {b}"
             elif k == "set_ext":
                 o = self.obj(r["id"])
-                e = int(r["ext"])
-                if not 1 <= e <= len(self.st["filaments"]) + len(self.mixes()):
-                    raise ValueError(f"filament {e} does not exist")
+                e = self._filament(r["ext"])
                 if r.get("part") is None:
                     o["ext"] = [e] * len(o["ext"])
                 else:
-                    o["ext"][int(r["part"])] = e
+                    o["ext"][self.part_index(o, r["part"])] = e
             elif k == "move":  # raw matrix from a drag in the browser (+ plate when dropped on another one)
                 o = self.obj(r["id"])
                 o["m"] = [float(v) for v in r["m"]]
+                if len(o["m"]) != 12:
+                    raise ValueError("m must be 12 numbers")
                 if r.get("plate"):
-                    o["plate"] = int(r["plate"])
+                    o["plate"] = self._plate(r["plate"], new=True)
                     self.st["plates"] = max(self.nplates(), o["plate"])
                 if r.get("drop"):
                     self.drop(o)  # lay on face: the face goes onto the bed
@@ -1745,28 +1915,22 @@ class Session:
                 o = self.obj(r["id"])
                 if r.get("name"):
                     o["name"] = r["name"]
-                if "cfg" in r:
-                    o["cfg"] = {a: str(v) for a, v in r["cfg"].items() if a in threemf.OBJ_SETTINGS and v is not None}
+                self._put_obj_settings(o["cfg"], r)
                 if any(r.get(a) is not None for a in ("x", "y", "z", "rot", "scale")):
                     self.set_transform(o, r.get("x"), r.get("y"), r.get("rot"), r.get("scale"), r.get("z"))
             elif k == "set_object_settings":  # merge; value None removes the override
-                o = self.obj(r["id"])
-                for a, v in r["settings"].items():
-                    if a not in threemf.OBJ_SETTINGS:
-                        raise KeyError(f"'{a}' is not a per-object setting")
-                    if v is None:
-                        o["cfg"].pop(a, None)
-                    else:
-                        o["cfg"][a] = str(v)
+                self._put_obj_settings(self.obj(r["id"])["cfg"], {"settings": r["settings"]})
             elif k == "add_primitive":  # new object: box / cylinder / sphere
-                import uuid
-
                 gid = "p" + uuid.uuid4().hex[:8]
                 self._put_geo(gid, threemf.primitive(r.get("shape", "box"), r.get("size", [20, 20, 20]), r.get("name")))
                 o = self._new_obj(
-                    gid, self.geos[gid]["name"], [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0], [int(r.get("ext", 1))], {}
+                    gid,
+                    self.geos[gid]["name"],
+                    [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0],
+                    [self._filament(r.get("ext", 1))],
+                    {},
                 )
-                o["plate"] = min(int(r.get("plate") or 1), self.nplates())
+                o["plate"] = self._plate(r.get("plate") or 1)
                 b = self.st["bed"]
                 self.translate(o, r.get("x", (b["x0"] + b["x1"]) / 2), r.get("y", (b["y0"] + b["y1"]) / 2))
                 if r.get("x") is None:
@@ -1806,7 +1970,7 @@ class Session:
                 pc = self.pcfg(o)
                 g = self.own_geo(o, new_shape=True)
                 g["parts"].append(prim)
-                o["ext"].append(int(r.get("ext", o["ext"][0])))
+                o["ext"].append(self._filament(r["ext"]) if "ext" in r else o["ext"][0])
                 pc.append({})
                 o["pcfg"] = pc
                 self._commit(True)
@@ -1818,7 +1982,7 @@ class Session:
                 }
             elif k == "move_part":  # {id, part, x?, y?, z?} world centre of the volume (omitted axis stays)
                 o = self.obj(r["id"])
-                i = int(r["part"])
+                i = self.part_index(o, r["part"])
                 g = self.own_geo(o, new_shape=True)
                 p = g["parts"][i]
                 m = o["m"]
@@ -1871,7 +2035,7 @@ class Session:
                 )
             elif k == "del_part":
                 o = self.obj(r["id"])
-                i = int(r["part"])
+                i = self.part_index(o, r["part"])
                 pc = self.pcfg(o)
                 g = self.own_geo(o, new_shape=True)
                 if (
@@ -1887,24 +2051,23 @@ class Session:
                 return {"ok": True, "rev": self.rev, "msg": "part removed"}
             elif k == "set_part":  # per-part (modifier) settings / name / filament
                 o = self.obj(r["id"])
-                i = int(r["part"])
+                i = self.part_index(o, r["part"])
                 pc = self.pcfg(o)
-                if "cfg" in r:
-                    pc[i] = {a: str(v) for a, v in r["cfg"].items() if a in threemf.OBJ_SETTINGS and v is not None}
-                if r.get("ext"):
-                    o["ext"][i] = int(r["ext"])
+                self._put_obj_settings(pc[i], r)
+                if r.get("ext") is not None:
+                    o["ext"][i] = self._filament(r["ext"])
                 if r.get("name") and r["name"] != self.geos[o["gid"]]["parts"][i]["name"]:
                     self.own_geo(o)["parts"][i]["name"] = r["name"]
                 o["pcfg"] = pc
             elif k == "paint":  # {id, part, set: {"<filament>": [triangle indices]}}  (0 = erase)
                 o = self.obj(r["id"])
-                i = int(r["part"])
+                i = self.part_index(o, r["part"])
                 g = self.own_geo(o)
                 p = g["parts"][i]
                 n = len(p["tris"])
                 p["paint"] = list(p["paint"]) if p.get("paint") else [None] * n  # copy: older snapshots keep theirs
                 for st, idx in r["set"].items():
-                    code = threemf.paint_code(int(st))
+                    code = threemf.paint_code(self._filament(st, none=True))
                     for t in idx:
                         if 0 <= t < n:
                             p["paint"][t] = code
@@ -1917,7 +2080,7 @@ class Session:
                 k == "paint_brush"
             ):  # adaptive brush: strokes = [{center: world xyz, radius: mm}]; triangles split only at the edge
                 o = self.obj(r["id"])
-                st = int(r.get("filament", 0))
+                st = self._filament(r.get("filament", 0), none=True)
                 i = self.part_index(o, r["part"])
                 k_ = self.rot_scale(o)[1] or 1
                 balls = [(self.to_local(o, [tuple(b["center"])])[0], float(b["radius"]) / k_) for b in r["strokes"]]
@@ -1938,9 +2101,7 @@ class Session:
             elif k == "paint_region":  # rule-based painting (MCP): all given selectors must match (AND)
                 o = self.obj(r["id"])
                 g = self.geos[o["gid"]]
-                st = int(r.get("filament", 0))
-                if not 0 <= st <= len(self.st["filaments"]) + len(self.mixes()):
-                    raise ValueError(f"filament {st} does not exist")
+                st = self._filament(r.get("filament", 0), none=True)
                 solid = [i for i, p in enumerate(g["parts"]) if p.get("type", "normal_part") == "normal_part"]
                 parts = [self.part_index(o, r["part"])] if r.get("part") is not None else solid
                 # adaptive like Orca: geometry stays, border triangles get split trees down to `detail` mm (default 0.5)
@@ -1959,7 +2120,7 @@ class Session:
                 }
             elif k == "subdivide":  # finer triangles for painting
                 o = self.obj(r["id"])
-                i = int(r["part"])
+                i = self.part_index(o, r["part"])
                 g = self.own_geo(o, new_shape=True)
                 p = g["parts"][i]
                 before = len(p["tris"])
@@ -1997,8 +2158,6 @@ class Session:
                 msg = f"{so['name']} merged into {o['name']} ({n} parts)"
             elif k == "extract_part":  # {id, part, into?}: a solid part leaves its object -> own object (same
                 # place, dropped to the bed) or, with `into`, a part of that object
-                import uuid
-
                 o = self.obj(r["id"])
                 i = self.part_index(o, r["part"])
                 parts = self.geos[o["gid"]]["parts"]
@@ -2029,8 +2188,6 @@ class Session:
                     self.drop(no)
                     msg = f"{p['name']} is now its own object"
             elif k == "split":  # {id, to: objects|parts}: each solid part's disconnected shells -> own objects/parts
-                import uuid
-
                 o = self.obj(r["id"])
                 pc = self.pcfg(o)
                 solid, other = [], []  # (part, filament, part cfg)
@@ -2064,13 +2221,11 @@ class Session:
             elif k == "arrange":  # {plate?} one plate (spills to new plates) | {all: true} repack everything; {gap?} mm
                 if r.get("gap") is not None:
                     self.set_gap(r["gap"])
-                self.arrange(commit=False, plate=int(r.get("plate") or 1), all_plates=bool(r.get("all")))
+                self.arrange(commit=False, plate=self._plate(r.get("plate") or 1), all_plates=bool(r.get("all")))
                 msg = f"arranged on {self.nplates()} plate(s)"
             elif k == "set_plate":  # move an object to another plate (plates+1 = new plate)
                 o = self.obj(r["id"])
-                p = int(r["plate"])
-                if not 1 <= p <= self.nplates() + 1:
-                    raise ValueError(f"plate {p} does not exist")
+                p = self._plate(r["plate"], new=True)
                 o["plate"] = p
                 self.st["plates"] = max(self.nplates(), p)
                 self.place_free(o)
@@ -2078,7 +2233,7 @@ class Session:
                 self.st["plates"] = self.nplates() + 1
                 msg = f"plate {self.st['plates']} added"
             elif k == "del_plate":  # removes the plate AND its objects (like Orca); later plates shift down
-                p = int(r["plate"])
+                p = self._plate(r["plate"])
                 n_ = self.nplates()
                 if n_ <= 1:
                     raise ValueError("the last plate can't be deleted")
@@ -2091,15 +2246,11 @@ class Session:
                 self._renumber_wipe([q for q in range(1, n_ + 1) if q != p])
                 msg = f"plate {p} deleted" + (f" with {len(gone)} objects" if gone else "")
             elif k == "set_wipe":
-                self._set_wipe_xy(int(r.get("plate", 1)), float(r["x"]), float(r["y"]))
+                self._set_wipe_xy(self._plate(r.get("plate") or 1), float(r["x"]), float(r["y"]))
             elif k == "set_global":  # value None = back to the project value (the profile stays, shown as modified)
-                for a, v in r["settings"].items():
-                    if a not in threemf.SETTINGS:
-                        raise KeyError(f"unknown setting '{a}'")
-                    if v is None or str(v) == str(self.st["settings"].get(a)):
-                        self.st["overrides"].pop(a, None)
-                    else:
-                        self.st["overrides"][a] = str(v)
+                base, ov = self.st["settings"], self.st["overrides"]
+                new = check_settings(r["settings"], threemf.SETTINGS, base | ov, "a print setting (see find_settings)")
+                merge_settings(ov, {a: None if v == str(base.get(a)) else v for a, v in new.items()})
             elif k == "dedupe_mixes":
                 msg = self.dedupe_mixes()
             elif k == "mix_add":  # {a, b, pct} or {ids:[..], weights:[..]} (2-4 physical filaments)
@@ -2135,7 +2286,9 @@ class Session:
             elif k == "mix_del":  # parts/paint on the removed mix fall back to its main component
                 n = len(self.st["filaments"])
                 rows = self.mix_rows()
-                i = int(r["index"])
+                i = self._int(r["index"], "index")
+                if not 0 <= i < len(rows):
+                    raise ValueError(f"mix {i} does not exist (the project has {len(rows)}, counted from 0)")
                 vid = n + 1 + i
                 first = rows[i][0][0]
                 rows.pop(i)
@@ -2143,6 +2296,8 @@ class Session:
                 self._remap(self.st["objects"], lambda e: first if e == vid else e - 1 if e > vid else e)
             else:
                 raise KeyError(f"unknown op '{k}'")
+            for name, by, _ in held - self._held(r):
+                raise ValueError(f"this would change {name}, checked out by {by} — check it in or release it first")
             if k != "set_wipe":
                 fw = self.fix_wipe()
                 if fw == "conflict":
@@ -2293,12 +2448,12 @@ class Session:
         """apply id mapping f to ext + paint of objs (new gids where paint changes)"""
         for o in objs:
             o["ext"] = [f(e) for e in o["ext"]]
-            g = self.geos[o["gid"]]
-            if any(p.get("paint") for p in g["parts"]):
-                g = self.own_geo(o)
-                for p in g["parts"]:
+            codes = {c for p in self.geos[o["gid"]]["parts"] for c in p.get("paint") or () if c}
+            new = {c: paintree.remap(c, f) for c in codes}
+            if any(a != b for a, b in new.items()):
+                for p in self.own_geo(o)["parts"]:
                     if p.get("paint"):
-                        p["paint"] = [paintree.remap(c, f) if c else c for c in p["paint"]]
+                        p["paint"] = [new.get(c, c) for c in p["paint"]]
 
     def dedupe_mixes(self):
         """merge identical mixes (same components + weights) and remap parts/paint to the first one"""
@@ -2352,17 +2507,27 @@ class Session:
 
     # ---------- outputs
     def _build_obj(self, o):
-        return {"gid": o["gid"], "name": o["name"], "m": o["m"], "ext": o["ext"], "cfg": o["cfg"], "pcfg": self.pcfg(o)}
+        return {
+            "gid": o["gid"],
+            "name": o["name"],
+            "m": o["m"],
+            "ext": o["ext"],
+            "cfg": o["cfg"],
+            "pcfg": self.pcfg(o),
+            "plate": o.get("plate", 1),
+        }
 
-    def _merged(self, olist):
+    def _merged(self, olist, rest=False):
         """objects flagged with a role stop being printed objects: each becomes a modifier/negative/... volume inside
         every other object
-        (same plate, bbox overlap). -> (geos, build objects)"""
+        (same plate, bbox overlap). -> (geos, build objects). rest: the ones that touch nothing come as objects of their
+        own, not printable and without a solid part (threemf.parse makes a role of that again)"""
         geos = {o["gid"]: self.geos[o["gid"]] for o in olist}  # loads what isn't in memory yet
         out = []
         n = len(self.st["filaments"])
         grads = {n + 1 + i for i, rec in enumerate(self.mix_rows()) if len(rec) > 2}
         mods = [o for o in olist if o.get("role")]
+        used = set()
         for o in olist:
             if o.get("role"):
                 continue
@@ -2375,6 +2540,7 @@ class Session:
                 q = self.bbox(mo)
                 if q[0] < b_[1] and q[1] > b_[0] and q[2] < b_[3] and q[3] > b_[2] and q[4] < b_[5] and q[5] > b_[4]:
                     extra.append(mo)
+                    used.add(mo["id"])
             bo = self._build_obj(o)
             if extra:
                 g = self.geos[o["gid"]]
@@ -2411,6 +2577,15 @@ class Session:
                 geos[f"p{o['id']}"] = dict(g, parts=parts)
                 bo["gid"] = f"p{o['id']}"
             out.append(bo)
+        for mo in mods if rest else ():
+            if mo["id"] in used:
+                continue
+            g = self.geos[mo["gid"]]
+            solid = [i for i, p in enumerate(g["parts"]) if p.get("type", "normal_part") == "normal_part"]
+            geos[f"r{mo['id']}"] = dict(g, parts=[dict(g["parts"][i], type=mo["role"]) for i in solid])
+            pc = self.pcfg(mo)
+            ext, pc = [mo["ext"][i] for i in solid], [pc[i] for i in solid]
+            out.append(dict(self._build_obj(mo), gid=f"r{mo['id']}", ext=ext, pcfg=pc, printable=False))
         return geos, out
 
     def _ov(self, olist):
@@ -2460,10 +2635,7 @@ class Session:
                 self._ov(self.on_plate(plate)),
                 ghost_tool=self.mix_rows()[max(used) - n - 1][0][0] if lone_mix else None,
             )
-        geos, objs = self._merged(self.st["objects"])
-        objs = [
-            dict(b, plate=o.get("plate", 1)) for b, o in zip(objs, [o for o in self.st["objects"] if not o.get("role")])
-        ]
+        geos, objs = self._merged(self.st["objects"], rest=True)
         w = self.st["wipe"]
         cfg = self.cfg
         if self.st.get("profile"):  # reopening shows the applied profile, not the base/imported one
@@ -2478,15 +2650,20 @@ class Session:
             plates=self.nplates(),
         )
 
-    def save(self, name):
-        with self.lock:
-            name = re.sub(r"[^\w.-]+", "_", name or self.st["name"] or "project").strip("._") or "project"
+    def save(self, name, overwrite=False):
+        """<models>/u1web/<name>.3mf; a file that isn't this project's own is only replaced with overwrite"""
+        with self._edit():
+            name = re.sub(r"\.3mf$", "", name or self.st["name"] or "project", flags=re.I)
+            name = re.sub(r"[^\w.-]+", "_", name).strip("._") or "project"
             dst = self.art / "u1web" / f"{name}.3mf"
-            dst.parent.mkdir(exist_ok=True)
-            dst.write_bytes(self.build())
-            self.st["name"] = name
+            path = str(dst.relative_to(self.art))
+            if dst.exists() and not overwrite and self.st.get("file") != path:
+                return {"ok": False, "exists": True, "name": name}
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            write_file(dst, self.build())
+            self.st.update(name=name, file=path)
             self._commit(record=False)
-            return str(dst.relative_to(self.art))
+            return {"ok": True, "path": path}
 
     def after_slice(self, res, gcode, store=True, plate=1):
         """per plate (store=False): preview data + learn the real wipe tower footprint from the G-code; "
@@ -2503,7 +2680,7 @@ class Session:
                 )
             (gcode.parent / "preview.json").write_text(json.dumps(meta))
             (gcode.parent / "preview.bin.gz").write_bytes(gzip.compress(b, 5))
-        with self.lock:
+        with self._edit():
             if meta:
                 w = self.st["wipe"]
                 if meta.get("tower") and w["enabled"]:
