@@ -134,9 +134,12 @@ tc.addEventListener('mouseDown', () => {
     pv0 = {part: true, from, q: pivot.quaternion.clone()};
     return;
   }
-  const b = bbox(o);
-  // scale anchor a = bottom centre: stays on the bed
-  pv0 = {from, m0: o.group.matrix.clone(), a: b.getCenter(new T.Vector3()).setZ(b.min.z).sub(plateOffset(o.plate))};
+  const b = bbox(o),
+    m0 = o.group.matrix.clone(),
+    own = m0.clone().invert(), // both points in the object's own coordinates: they go along when someone else moves it meanwhile
+    c = from.clone().sub(plateOffset(o.plate));
+  // it turns about its centre c and grows from its bottom centre a, which stays on the bed
+  pv0 = {from, m0, z: b.min.z, a: c.clone().setZ(b.min.z).applyMatrix4(own), c: c.applyMatrix4(own)};
 });
 // how far a scale handle was pulled; s0 = the scale before. three.js scales by the ratio of finger distances from the (small)
 // gizmo centre: +39 % for a 30 px drag. Damp it, finger more than mouse, and round the result to whole percent.
@@ -157,13 +160,13 @@ function gzDraw() {
   const p = pv0,
     o = selected && byId(selected.id);
   if (!p || !o) return;
-  const c = p.part ? p.from : p.from.clone().sub(plateOffset(o.plate)); // a volume: world coordinates, an object: its plate's
+  const c = p.part ? p.from : p.c.clone().applyMatrix4(p.m0); // a volume: world coordinates, an object: its plate's
   let D;
   if (tc.mode === 'translate') {
     const d = pivot.position.clone().sub(p.from);
     D = new T.Matrix4().makeTranslation(d);
     if (!p.part && tc.axis === 'Z') {
-      const z = Math.round((p.a.z + d.z) * 10) / 10;
+      const z = Math.round((p.z + d.z) * 10) / 10;
       toast(z ? `${Math.abs(z)} mm ${z > 0 ? 'above' : 'below'} the bed` : 'On the bed');
     }
   } else if (tc.mode === 'rotate') {
@@ -182,7 +185,7 @@ function gzDraw() {
   else {
     // along the object's own axes (no shear)
     const s0 = new T.Vector3().setFromMatrixScale(p.m0).toArray();
-    return place(o.group, p.m0.clone().multiply(about(p.a.clone().applyMatrix4(p.m0.clone().invert()), pulled(s0))));
+    return place(o.group, p.m0.clone().multiply(about(p.a, pulled(s0))));
   }
   if (!p.part) return place(o.group, D.multiply(p.m0));
   // the volume's mesh sits in the object group: local = G⁻¹·D·G
@@ -219,7 +222,7 @@ tc.addEventListener('mouseUp', async () => {
   }
   const g = o.group;
   if (g.matrix.elements.every((v, i) => Math.abs(v - p.m0.elements[i]) < 1e-6)) return;
-  if (tc.mode === 'scale') lift(o, p.a.z - bbox(o).min.z); // tilted and scaled along one axis: its lowest point is another one now
+  if (tc.mode === 'scale') lift(o, p.z - bbox(o).min.z); // tilted and scaled along one axis: its lowest point is another one now
   sendMove(o);
 });
 function gizmo() {
