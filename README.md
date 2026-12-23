@@ -93,6 +93,7 @@ Environment variables (in Docker: the `environment:` block), or a `.env` file ne
 | `U1WEB_ORCA_BIN`          | `/opt/orca/bin/snapmaker-orca`                 | slicer executable                                                          |
 | `U1_HOST`                 | unset                                          | printer Moonraker `host:port`, e.g. `192.168.1.10:7125`                    |
 | `U1WEB_URL`               | `http://127.0.0.1:<port>`                      | where the MCP server finds the web server                                  |
+| `U1WEB_AUTOSTART`         | unset                                          | `1`: the MCP server starts `server.py` when nothing answers; never together with systemd or Docker |
 
 ## Security model
 
@@ -102,13 +103,14 @@ internet. If you need access control, put it behind a reverse proxy that authent
 proxy, or a VPN such as WireGuard/Tailscale). The provided nginx example only allows private address ranges.
 
 Hardening that is in place: uploads and zip extraction are confined to the models folder (no path traversal),
-zips are limited to 2000 files / 1 GB, starting a print is refused while the printer is busy. The MCP
-`add_model` tool also accepts absolute paths, because it runs on the server for a trusted local agent.
+zips are limited to 2000 files / 1 GB, starting a print is refused while the printer is busy, and so are requests that
+another web site sends through your browser. The MCP `add_model` and `checkin_object` tools also accept absolute paths,
+because they run on the server for a trusted local agent.
 
 ## MCP (AI agents)
 
-`mcp_server.py` is a dependency-free stdio MCP server. It starts `server.py` if nothing answers. Register it in
-your client, for example Claude Code's `.mcp.json`:
+`mcp_server.py` is a dependency-free stdio MCP server that talks to the running `server.py` (and starts it only when
+`U1WEB_AUTOSTART=1` is set). Register it in your client, for example Claude Code's `.mcp.json`:
 
 ```json
 {
@@ -118,7 +120,8 @@ your client, for example Claude Code's `.mcp.json`:
 }
 ```
 
-From a checkout, use `"command": "python3", "args": ["/path/to/u1-web-slicer/mcp_server.py"]` instead.
+From a checkout, use `"command": "python3", "args": ["/path/to/u1-web-slicer/mcp_server.py"]` instead. The tools and how
+files are shared with a container: [docs/mcp.md](docs/mcp.md).
 
 Ask it things like "make the roof red and the walls a 50/50 mix of white and yellow, then slice plate 2".
 

@@ -17,7 +17,7 @@ description: Modules, state and persistence, operations and the HTTP API of U1 W
 | `gcodeprev.py` | G-code to a compact binary toolpath for the layer preview |
 | `thumbs.py` | Software renderer for the thumbnails embedded in the G-code |
 | `printer.py` | Moonraker client: status, upload/print, camera keep-alive (minimal WebSocket client) |
-| `mcp_server.py` | stdio MCP server; thin wrapper over the HTTP API |
+| `mcp_server.py` | stdio MCP server; thin wrapper over the HTTP API (checks the arguments against its own tool schemas) |
 | `config.py` | Environment / `.env` configuration |
 | `static/` | Browser UI: `app.js` (three.js scene, panels, gizmo, painting, preview), `style.css`, generated JSON data |
 | `tools/` | Generators for the JSON data in `static/` from a Snapmaker Orca source tree |
@@ -49,6 +49,9 @@ After each slice only the 50 newest and those of the current result are kept. Fo
 One slice runs at a time. A second `POST /api/slice` of the same kind waits for the running one and returns its result
 (`joined`); plates that still have fresh G-code are not sliced again; opening another project aborts the slice.
 
+`server.py` binds its port before it opens the session: a second server ends there, without cleaning up or writing
+anything in the data folder of the first.
+
 ## Operations
 
 Every mutation is `POST /api/op {"op": "<name>", ...}` handled by `Session.op`, which validates, applies,
@@ -62,6 +65,8 @@ scene (colour mapping, removing a filament, ...) that would change such an objec
 - `set_object` and `set_part` change only the fields that are sent. `settings: {key: value | null}` changes single
   settings (null = back to the global value), `cfg` replaces them all.
 - `set_filament {filament, colour?, preset?, values?}` is the whole filament dialog as one undo step.
+- Yes/no fields (`all`, `force`, `start`, `overwrite`, ...) take only `true` or `false`, never a text (`session.flag`).
+- `set_wipe {x, y, plate?}` refuses a place where the footprint of the tower leaves the bed.
 - Transforms change the matrix that is there instead of building a new one, so a mirrored or skewed object stays that way.
   `scale` may be negative (mirror).
 - `paint_brush` stroke centres and the `paint_region` selectors are plate coordinates in mm. A brush stroke only reaches
@@ -103,6 +108,10 @@ The replies of open, upload, add and add_path have `warnings`: what the file hol
 gets them back unchanged, so another spool in the printer meanwhile changes nothing. Options are never on a filament that
 isn't loaded, and only filaments of one type are mixed. The op also loads the material presets (`Session._put_spools`,
 shared with the printer sync).
+
+`POST /api/printer/send {plate?, name?, start?, overwrite?, stale_ok?}` answers `{"exists": true, "file": ...}` when the
+printer's file list has that name, and `{"stale": true, "error": ...}` when the plate changed after it was sliced; nothing
+is sent then. The default name is the project's, plus `_plateN` when there are several plates.
 
 `POST /api/save {name}` answers `{"ok": false, "exists": true, "name": ...}` and writes nothing when the file exists and
 is not this project's own; `overwrite: true` replaces it.

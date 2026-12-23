@@ -41,6 +41,7 @@ python3 server.py               # http://<host>:3060
 ```
 
 A systemd unit is in [deploy/u1web.service](https://github.com/chylek/u1-web-slicer/blob/main/deploy/u1web.service).
+Only one server may use a data folder; a second one on the same port ends with a message.
 
 ## Configuration
 
@@ -56,6 +57,7 @@ Environment variables (the `environment:` block in Docker), or a `.env` file nex
 | `U1WEB_ORCA_BIN`          | `/opt/orca/bin/snapmaker-orca`                 | slicer executable                                                  |
 | `U1_HOST`                 | unset                                          | printer Moonraker `host:port`, e.g. `192.168.1.10:7125`            |
 | `U1WEB_URL`               | `http://127.0.0.1:<port>`                      | where the MCP server finds the web server                          |
+| `U1WEB_AUTOSTART`         | unset                                          | `1`: the MCP server starts `server.py` when nothing answers; never together with systemd or Docker |
 
 ## Security
 

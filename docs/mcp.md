@@ -20,6 +20,11 @@ Register it in your client, for example Claude Code's `.mcp.json`:
 
 From a checkout use `"command": "python3", "args": ["/path/to/u1-web-slicer/mcp_server.py"]`.
 
+The MCP server talks to the web server (`U1WEB_URL`, normally on the same computer), so that one has to run. A call made
+while it restarts waits up to 15 seconds for it. If you don't run it as a service, set `U1WEB_AUTOSTART=1` in `.env`:
+then a tool call starts `server.py` when nothing answers (log: `<data>/server.log`). Leave it out with systemd or
+Docker, or the copy takes the port and the service can't start again.
+
 Ask it things like _"make the roof red and the walls a 50/50 mix of white and yellow, then slice plate 2"_.
 
 ## Tools
@@ -37,4 +42,28 @@ Ask it things like _"make the roof red and the walls a 50/50 mix of white and ye
 | History             | `undo`, `redo`, `history`                                                                                                           |
 | External editing    | `checkout_object`, `checkin_object`, `release_object`                                                                               |
 
-`send_to_printer` starts a print only when asked to explicitly.
+## Good to know
+
+- `send_to_printer` starts a print only with `start: true`, and the agent is told to do so only when you ask for it.
+  Without a `name` the file is called like the project, with `_plateN` when there are several plates.
+- An edit that fails changes nothing, and the reply says what is wrong. Setting values are checked like in Orca; an
+  argument that is missing, unknown or of the wrong kind is named.
+- Nothing is overwritten unasked: `save_project` and `send_to_printer` answer `exists: true` when the file belongs to
+  something else, and want `overwrite: true`. `stale: true` means that the plate changed after it was sliced.
+- `open_project` and `add_model` list in `warnings` what of a file can't be kept, `slice` lists in `merged` which
+  objects it joined. A slice with `ok: true` and an `error` has plates that failed beside good ones.
+- `slice` answers when it is done, which can take minutes. If your client gives up earlier, calling it again waits for
+  the slice that is running.
+- `get_scene` shows what an object acts as (`role`), who has it checked out (`locked_by`) and which settings you changed
+  on top of the print profile (`my_changes`); `apply_profile` can `keep` those.
+- `find_settings` returns 25 settings in full, best matches first, and only the keys of the others.
+
+## Files with the Docker setup
+
+The tools run inside the container and see its folders, the agent usually doesn't. With the `docker-compose.yml` of this
+project `/data` in the container is `./data` next to that file:
+
+- `checkout_object` returns `path` (`/data/session/checkout/...`) and `data_path` (`session/checkout/...`): edit
+  `./data/<data_path>` on the host, then call `checkin_object` without a path.
+- For `add_model` and `open_project` put the file into a folder below `./data/models` and pass its path from there, for
+  example `toys/car.stl`.

@@ -1,4 +1,5 @@
 # Copy to /etc/systemd/system/, adjust User and WorkingDirectory, then: systemctl enable --now u1web
+# Leave U1WEB_AUTOSTART out of .env: the MCP server would start a second copy while the service is down.
 [Unit]
 Description=U1 Web Slicer
 After=network-online.target docker.service
