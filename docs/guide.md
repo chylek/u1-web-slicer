@@ -40,7 +40,7 @@ running slice shows on the Slice button everywhere. When a request fails, a mess
   plate, but brims of neighbours may touch. The prime tower always keeps at
   least 6 mm, the bed edge at least 3 mm.
 - **Object settings** (sliders icon): name, position, rotation, scale or size in mm, and per-object print
-  settings. Empty fields inherit the project value. Apply sends only what you changed. A negative scale mirrors.
+  settings. Empty fields inherit the project value. Apply sends only what you changed.
 - **Parts**: modifiers (own settings for a region), negative volumes, support blockers and enforcers. Each part can
   be moved, rotated and scaled on its own.
 - A whole object can also **act as** a modifier, negative volume or support blocker for the objects it overlaps. It then
