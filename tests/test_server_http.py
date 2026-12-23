@@ -85,6 +85,28 @@ def test_new_project_during_a_slice_drops_it(srv):
     assert done()[1]["aborted"] and srv.S.st["result"] is None
 
 
+def test_slice_while_the_old_one_is_still_stopping_is_a_new_one(srv, monkeypatch):
+    """Claude: new project, add a box, slice, while the G-code of the old project is still being parsed"""
+    real, busy, go = srv.mod.sessmod.gcodeprev.parse, threading.Event(), threading.Event()
+    for stop in (["/api/new"], ["/api/undo", "/api/undo"], ["/api/slice_abort"]):
+        srv.ok("/api/new", {})
+        srv.box()
+        busy.clear()
+        go.clear()
+        with monkeypatch.context() as m:
+            m.setattr(srv.mod.sessmod.gcodeprev, "parse", lambda g: (busy.set(), go.wait(10), real(g))[2])
+            old = srv.bg("/api/slice", {})
+            assert busy.wait(10)
+        for path in stop:
+            srv.ok(path, {})
+        srv.box()
+        new = srv.bg("/api/slice", {})
+        time.sleep(0.1)
+        go.set()
+        assert old()[1]["aborted"], stop
+        assert new()[1]["ok"] and not new()[1].get("joined"), stop
+
+
 def test_abort_right_after_the_start_counts(srv, monkeypatch):
     srv.box()
     real, busy, go = srv.S.unprintable, threading.Event(), threading.Event()

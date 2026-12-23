@@ -15,7 +15,7 @@ import threading
 import time
 import traceback
 import uuid
-from concurrent.futures import Future
+from concurrent.futures import Future, wait
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlparse
@@ -392,30 +392,36 @@ def do_slice(only=None):
     """Slice every plate that has no fresh G-code, or just plate `only`. Nothing changed: the finished slice comes back.
     A second request while the same slice runs waits for it: Android Chrome re-sends the slice POST when the app comes
     back from the background"""
-    with S.lock:  # check and start in one step
-        run = dict(RUN)
-        if not run:
-            if only is not None and only not in printable():
-                raise ValueError(f"plate {only} " + ("is empty" if 1 <= only <= S.nplates() else "does not exist"))
-            if only is None and fresh_plates() and not set(printable()) - set(fresh_plates()):
-                return dict(S.st["result"], reused=True)
-            ABORT.clear()
-            RUN.update(only=only, fut=Future())
-            S.set_slicing(True)
-    if run:
+    while True:
+        with S.lock:  # check and start in one step
+            run = dict(RUN)
+            if not run:
+                if only is not None and only not in printable():
+                    raise ValueError(f"plate {only} " + ("is empty" if 1 <= only <= S.nplates() else "does not exist"))
+                if only is None and fresh_plates() and not set(printable()) - set(fresh_plates()):
+                    return dict(S.st["result"], reused=True)
+                ABORT.clear()
+                fut = Future()
+                RUN.update(only=only, fut=fut)
+                S.set_slicing(True)
+                break
+        if ABORT.is_set():  # it is stopping (aborted, or another project was opened): this is a new slice
+            wait([run["fut"]])
+            continue
         if run["only"] != only:
             raise ValueError("another slice is running: wait until it is done, or abort it")
         return dict(run["fut"].result(), joined=True)
-    fut = RUN["fut"]
+    out = err = None
     try:
-        fut.set_result(_do_slice(only))
+        out = _do_slice(only)
     except Exception as e:
-        fut.set_exception(e)
+        err = e
     finally:
         PROGRESS["stage"] = ""  # idle: the UI ignores an empty stage
         with S.lock:
             RUN.clear()
             S.set_slicing(False)
+        fut.set_exception(err) if err else fut.set_result(out)
         prune_jobs()
     return fut.result()
 
@@ -492,11 +498,12 @@ def _do_slice(only=None):
 
 
 def replace_project(load):
-    """open/new: a slice of the project that was open before is of no use any more. -> what load() returns"""
+    """open/new/undo/redo: a slice of a project that is no longer open is of no use. -> what load() returns"""
     with S.lock:
+        proj = S.st.get("proj")
         out = load()
-        slicing = S.slicing
-    if slicing:
+        gone = S.slicing and S.st.get("proj") != proj
+    if gone:
         stop_slice()
     return out
 
@@ -743,9 +750,9 @@ class H(BaseHTTPRequestHandler):
         if u.path == "/api/profiles/delete":
             return self._json(S.profile_delete(r.get("kind", "global"), r["name"]))
         if u.path == "/api/undo":
-            return self._json(S.undo())
+            return self._json(replace_project(S.undo))
         if u.path == "/api/redo":
-            return self._json(S.redo())
+            return self._json(replace_project(S.redo))
         if u.path == "/api/op":
             return self._json(S.op(r))
         if u.path == "/api/slice_abort":
