@@ -303,6 +303,13 @@ def test_damaged_files_cost_at_most_the_steps_that_need_them(new_session):
         (s.dir / name).write_text("")
     assert s.state()["profiles_rev"] == 0 and len(s.fil_presets()) == len(session.FILAMENTS)
     assert (s.dir / "profiles.json.damaged").exists()
+    (blobs / f"c-{s.st['cfg_id']}.json").write_bytes(b"{")  # the settings every step uses: an empty project it is
+    s = session.Session(s.jobs, s.art)
+    assert s.st["objects"] == []
+    s = session.Session(s.jobs, s.art)
+    assert s.st["objects"] == [] and s.history(1)[0]["label"] == "open new"
+    s.op(BOX), s.undo(), s.undo()  # the new project uses the same settings and made the file whole again
+    assert [o["name"] for o in s.st["objects"]] == ["Box"]
 
 
 def test_only_the_current_geometry_stays_in_memory(new_session):

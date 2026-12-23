@@ -30,11 +30,17 @@ description: Modules, state and persistence, operations and the HTTP API of U1 W
   print-setting overrides, last slice result).
 - `history.db`: SQLite table of state snapshots for undo/redo (depth 2000). Snapshots are small because geometry
   is referenced, not copied.
+- Every file is written whole or not at all. When `state.json` can't be read, the session starts from the newest undo
+  step that can; steps whose files are damaged are skipped.
 - `blobs/`: immutable geometry. `s-<shape>.pkl` holds a mesh once; `g-<gid>.pkl` holds part names and paint for a
   geometry id. Any edit to parts, paint or names produces a new gid (copy-on-write); unreferenced blobs are
   garbage-collected at start-up. `c-<hash>.json` are project config versions.
-- `profiles.json`, `filaments.user.json`: the user's own presets (outside the undo history).
-- `checkout/`: single-object 3MF exports locked for external editing (MCP `checkout_object`).
+- `profiles.json`, `filaments.user.json`: the user's own presets (outside the undo history). A damaged one is kept as
+  `<name>.damaged`. `state.profiles_rev` counts the changes to the print and object profiles.
+- `checkout/`: single-object 3MF exports locked for external editing (MCP `checkout_object`). The locks are in
+  `state.json` but not part of undo, like the last object number: `oN` is never used for a second object.
+
+Only the geometry of the current scene is kept in memory; undo reads the rest from `blobs/`.
 
 Slicing jobs live in `U1WEB_DATA/<job id>/` (`in.3mf`, `plate_1.gcode`, `result.json`, preview, thumbnail).
 After each slice only the 50 newest and those of the current result are kept. Folders without the marker file
@@ -47,7 +53,15 @@ One slice runs at a time. A second `POST /api/slice` of the same kind waits for 
 
 Every mutation is `POST /api/op {"op": "<name>", ...}` handled by `Session.op`, which validates, applies,
 re-checks the prime tower, records an undo snapshot with a readable label and broadcasts the new state to every
-SSE listener. Objects checked out by an agent reject ops without the checkout token.
+SSE listener. An op is all or nothing: when any part of it fails (also the write to disk), the session is as before and
+the reply says why. Objects checked out by an agent reject ops without the checkout token, and so do ops on the whole
+scene (colour mapping, removing a filament, ...) that would change such an object; moving it or its plate is fine.
+
+- Setting values are checked against `static/schema.json` (`"filament"`: types and ranges of the filament keys) and
+  stored the way Orca writes them: `true` becomes `1`, `0,45` becomes `0.45`.
+- `set_object` and `set_part` change only the fields that are sent. `settings: {key: value | null}` changes single
+  settings (null = back to the global value), `cfg` replaces them all.
+- `set_filament {filament, colour?, preset?, values?}` is the whole filament dialog as one undo step.
 
 ## HTTP API (summary)
 
@@ -68,10 +82,13 @@ Every request gets a JSON reply; a failure is a 4xx/5xx with `{"error": "<readab
 | `GET /api/colours/plan`, `/api/colours/used`, `/api/colours/palette` | colour mapping and mixing |
 | `GET /api/printer`, `/api/printer/camera.jpg`, `POST /api/printer/sync`, `/api/printer/send` | printer |
 
+`POST /api/save {name}` answers `{"ok": false, "exists": true, "name": ...}` and writes nothing when the file exists and
+is not this project's own; `overwrite: true` replaces it.
+
 ## Orca specifics worth knowing
 
 - The CLI needs a writable `--datadir` and `HOME` (both under `U1WEB_DATA`), and `--allow-newer-file`.
 - Each plate is sliced as its own one-plate 3MF; the U1 prints plates one after another.
 - An object floating above the bed makes Orca fail with an "empty layer" error, so the server checks first.
 - Mixed filaments are rows in `mixed_filament_definitions`; their virtual filament ids follow the physical ones.
-- Flow-variant filament keys are interleaved per `filament_flow_step_size` (see `session.filament_preset`).
+- Flow-variant filament keys are interleaved per `filament_flow_step_size` (see `threemf.per_slot`, `threemf.resize_slots`).

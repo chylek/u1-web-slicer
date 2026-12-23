@@ -339,7 +339,7 @@ class Session:
         b = json.dumps(cfg, sort_keys=True).encode()
         cid = hashlib.sha1(b).hexdigest()[:12]
         p = self.geos.d / f"c-{cid}.json"
-        if not p.exists():
+        if not p.exists() or p.read_bytes() != b:  # a damaged one is made whole again
             write_file(p, b)
         return cid
 

@@ -16,7 +16,8 @@ redo, save), the **tool bar** on the left and a **bottom sheet** with three tabs
   arranges them.
 - Projects from Orca or Bambu Studio keep plates, paint, modifiers, per-object settings and mixes.
 - **Save** writes `<models>/u1web/<name>.3mf`, which opens in Snapmaker Orca too. The applied print profile is
-  stored in the file and preselected when you open it again.
+  stored in the file and preselected when you open it again. A file of that name that belongs to another project is
+  only replaced after a confirmation.
 - A new project starts on the **0.20mm Standard** profile.
 
 ## Editing the plate
@@ -47,9 +48,10 @@ redo, save), the **tool bar** on the left and a **bottom sheet** with three tabs
 ## Print settings and profiles
 
 - **Print tab → Profiles**: the Snapmaker U1 process presets (0.08-0.28 mm) and your saved profiles. Switching
-  profile can keep your own changes. "(modified)" means settings differ from the profile.
+  profile can keep your own changes. "(modified)" means settings differ from the profile. Saving your settings as a
+  profile makes it the current one.
 - **Print settings**: all ~300 Orca options grouped like Orca's Print tab, with search and a help text per
-  option (tap the label).
+  option (tap the label). A value Orca could not use is refused with the allowed range or choices.
   - **Show advanced** hides or shows the advanced options.
   - **Show changed** lists only the settings that differ from the profile (in an object's dialog: the ones the
     object overrides). ↺ next to a changed value restores the profile value.
@@ -65,4 +67,4 @@ redo, save), the **tool bar** on the left and a **bottom sheet** with three tabs
 
 ## Undo
 
-Every edit is undoable, from any client, and the history survives restarts.
+Every edit is undoable, from any client, and the history survives restarts. An edit that fails changes nothing.
