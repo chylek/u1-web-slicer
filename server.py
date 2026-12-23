@@ -588,9 +588,10 @@ class H(BaseHTTPRequestHandler):
             fs = printer.status()["filaments"] if q.get("source", ["printer"])[0] == "printer" else None
 
             def plan():
-                fils = [
-                    {k: f.get(k, d) for k, d in dict(colour="", type="", vendor="", sub_type="", loaded=True).items()}
-                    for f in fs or S.st["filaments"]
+                new = dict(colour="", type="", vendor="", sub_type="")
+                fils = [  # a project from another printer may have more filaments than the U1 can load
+                    {k: f.get(k, d) for k, d in (new | {"loaded": i < 4}).items()}
+                    for i, f in enumerate(fs or S.st["filaments"])
                 ]
                 return {
                     "physical": [f["colour"] for f in fils],
@@ -604,7 +605,7 @@ class H(BaseHTTPRequestHandler):
         if u.path == "/api/colours/palette":  # quick-add mixable colours from the current filaments
             import colormix
 
-            fils = [dict(f) for f in S.st["filaments"]]
+            fils = S.st["filaments"][:4]
             return self._json(colormix.palette([f["colour"] for f in fils], sessmod.may_mix(fils)))
         if u.path == "/api/profiles":
             return self._locked(S.profiles)

@@ -14,6 +14,7 @@ import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
+from test_colour_3mf import foreign
 
 import threemf
 
@@ -385,10 +386,11 @@ def test_state_is_not_read_in_the_middle_of_an_edit(srv):
 # ---------- printer
 @pytest.fixture
 def moonraker(srv, monkeypatch):
-    """a printer on localhost; .fail = (path part, HTTP code, message)"""
+    """a printer on localhost; .fail = (path part, HTTP code, message), .spools = its print_task_config"""
 
     class M(BaseHTTPRequestHandler):
         fail = ("", 0, "")
+        spools = {"filament_type": ["PLA"]}
 
         def log_message(self, *a):
             pass
@@ -401,7 +403,7 @@ def moonraker(srv, monkeypatch):
             elif "metadata" in self.path:
                 o, c = {"error": {"code": 404, "message": "no metadata"}}, 404
             else:
-                o, c = {"result": {"status": {"print_stats": {}, "print_task_config": {"filament_type": ["PLA"]}}}}, 200
+                o, c = {"result": {"status": {"print_stats": {}, "print_task_config": M.spools}}}, 200
             b = json.dumps(o).encode()
             self.send_response(c)
             self.send_header("Content-Length", str(len(b)))
@@ -426,6 +428,41 @@ def test_unreachable_printer_is_said_everywhere(srv, monkeypatch):
             code, r = srv(path, body)
             assert code == 502 and "printer unreachable" in r["error"], path
     assert srv("/api/colours/plan?source=project")[0] == 200
+
+
+def test_a_colour_plan_brings_the_spools_it_was_made_for(srv, moonraker):
+    """another spool may be in the printer by the time the plan is applied"""
+    moonraker.spools = {
+        "filament_type": ["PETG", "PLA"],
+        "filament_vendor": ["Snapmaker", "Snapmaker"],
+        "filament_sub_type": ["", "Silk"],
+        "filament_color_rgba": ["112233FF", "FF0000FF"],
+        "filament_exist": [True, False],
+    }
+    srv.box()
+    plan = srv.ok("/api/colours/plan")
+    assert plan["filaments"] == [
+        {"colour": "#112233", "type": "PETG", "vendor": "Snapmaker", "sub_type": "", "loaded": True},
+        {"colour": "#FF0000", "type": "PLA", "vendor": "Snapmaker", "sub_type": "Silk", "loaded": False},
+    ]
+    assert plan["physical"] == ["#112233", "#FF0000"] and len(plan["targets"][0]["options"]) == 1
+    best = {str(t["id"]): t["best"] for t in plan["targets"]}
+    srv.ok("/api/op", {"op": "apply_colour_map", "filaments": plan["filaments"], "map": best})
+    assert [(f["type"], f["nozzle"]) for f in srv.ok("/api/state")["filaments"][:2]] == [
+        ("PETG", "245"),
+        ("PLA", "220"),
+    ]
+
+
+def test_filaments_the_u1_has_no_tool_for(srv):
+    assert srv.ok("/api/upload?name=bambu6.3mf", foreign(6, (1, 6))) == {"ok": True, "warnings": []}
+    code, r = srv("/api/slice", {})
+    assert code == 400 and "Box uses filament 6" in r["error"] and "Map colours" in r["error"]
+    plan = srv.ok("/api/colours/plan?source=project")  # the way out, also without the printer
+    assert [f["loaded"] for f in plan["filaments"]] == [True] * 4 + [False] * 2
+    best = {str(t["id"]): t["best"] for t in plan["targets"]}
+    srv.ok("/api/op", {"op": "apply_colour_map", "filaments": plan["filaments"], "map": best})
+    assert srv.ok("/api/slice", {})["ok"] is True
 
 
 def test_the_printers_own_reason_is_shown(srv, moonraker):

@@ -134,7 +134,7 @@ TOOLS = {
         lambda a: http("/api/files"),
     ),
     "open_project": (
-        "Open a 3MF from the models folder (replaces the session).",
+        "Open a 3MF from the models folder (replaces the session). `warnings` = what of the file can't be kept.",
         {"path": {"type": "string"}},
         lambda a: http("/api/open", {"path": a["path"]}),
     ),
@@ -143,7 +143,7 @@ TOOLS = {
         "Add an STL/3MF/ZIP (path in the models folder, or absolute) to a plate (default 1, plates+1 creates a new "
         "one) and arrange that plate; msg says when it ended up on another plate. A "
         "zip is unpacked into <models>/uploads/<name>/ (STL/3MF only; the reply lists `ignored` files) and a "
-        "zip inside the models folder is then deleted.",
+        "zip inside the models folder is then deleted. `warnings` = what of the files can't be kept.",
         {"path": {"type": "string"}, "plate": PLATE},
         lambda a: http("/api/add_path", {"path": a["path"], "plate": a.get("plate")}),
     ),
@@ -283,6 +283,7 @@ TOOLS = {
     "add_mix": (
         "Create a Full-Spectrum mixed (virtual) filament from 2-4 physical filaments: either a + b + percent_b, or "
         "components [ids] + weights [%]. Layers alternate between them. Returns its filament number. "
+        "Two filaments alternate in whole layers (1:1, 2:1 … 9:1), so percent_b 40 prints as 33; msg says so. "
         "With gradient [A% at bottom, A% at top] (a + b only, e.g. [90, 10]) the blend shifts smoothly with height "
         "over the Z range where the mix is painted/assigned (A = a); percent_b is ignored.",
         {
@@ -439,7 +440,9 @@ TOOLS = {
         lambda a: http("/api/printer"),
     ),
     "sync_printer_colours": (
-        "Set the project's filament colours to what is loaded in the U1 (undoable). Reports type mismatches.",
+        "Set the project's filaments to what is loaded in the U1 (undoable): the colours, and the material preset "
+        "where another material or a Snapmaker spool with its own preset is loaded (listed in msg). "
+        "An empty head changes nothing.",
         {},
         lambda a: http("/api/printer/sync", {}),
     ),
@@ -471,7 +474,8 @@ TOOLS = {
     "colour_plan": (
         "How the project's colours would map onto a palette (source 'printer' = loaded filaments, 'project' = "
         "current): "
-        "per used colour the best option (filament or Full Spectrum mix with dE) and alternatives.",
+        "per used colour the best option (filament or Full Spectrum mix with dE) and alternatives. Empty heads are "
+        "never offered, and only filaments of one material are mixed. A gradient stays one (option with `gradient`).",
         {"source": {"type": "string", "enum": ["printer", "project"], "default": "printer"}},
         lambda a: http(f"/api/colours/plan?source={a.get('source', 'printer')}"),
     ),
@@ -479,7 +483,8 @@ TOOLS = {
         "Recolour the whole scene onto the printer's loaded filaments (or project palette): uses the best "
         "option per colour "
         "unless overrides {old_id: {kind:'phys', ext} | {kind:'mix', a, b, pct}} are given. Creates needed "
-        "mixes, remaps parts + paint. Undoable.",
+        "mixes, remaps parts + paint and loads the material presets of the spools (listed in msg). An override can be "
+        "any option of colour_plan. Undoable.",
         {
             "source": {"type": "string", "enum": ["printer", "project"], "default": "printer"},
             "overrides": {"type": "object"},
