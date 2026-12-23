@@ -321,9 +321,9 @@ resize();
     }
   }
   // the layer preview can be millions of beads: redraw it only when the view, layer or colours change (phone battery).
-  // OrbitControls jitters the last digits of an idle camera, so compare with a tolerance
+  // OrbitControls jitters the last digits of an idle camera, so compare with a tolerance (mm)
   const m = PV && [...cam.matrixWorld.elements, ...cam.projectionMatrix.elements];
-  if (!PV || PV.dirty || !PV.m || m.some((v, i) => Math.abs(v - PV.m[i]) > 1e-6)) {
+  if (!PV || PV.dirty || !PV.m || m.some((v, i) => Math.abs(v - PV.m[i]) > 1e-4)) {
     renderer.render(scene, cam);
     if (PV) Object.assign(PV, {dirty: false, m});
   }
@@ -685,6 +685,7 @@ async function apply(st = latest) {
     (w, i) => (w.visible = (st.wipe.need?.[i] ?? st.wipe.enabled) && !PV && objs.some((o) => o.plate === i + 1))
   );
   $('slice').disabled = $('save').disabled = false;
+  if (st.slicing) asked = false; // the server has taken it over
   showSlicing();
   $('undo').disabled = !st.can_undo;
   $('redo').disabled = !st.can_redo;
@@ -3541,7 +3542,7 @@ async function seen(rev) {
   for (const t = Date.now(); shown < rev && Date.now() - t < 3000;) await new Promise((r) => setTimeout(r, 25));
   if (shown >= rev) return;
   const st = await req('/api/state');
-  if (!st.error) await apply(st);
+  if (!st.error && st.rev >= latest.rev) await apply(st);
 }
 
 $('fileBtn').onclick = async () => {
@@ -3853,11 +3854,12 @@ $('slice').onclick = async () => {
   asked = true;
   showSlicing();
   await lastEdit; // a value typed just before the tap belongs to this slice
-  const d = await busy(req('/api/slice', {method: 'POST', body: '{}'}));
+  const had = latest.result?.job,
+    d = await busy(req('/api/slice', {method: 'POST', body: '{}'}));
   asked = false;
-  showSlicing(); // from here on the pushed state says whether it runs
+  showSlicing();
   if (!d.ok) {
-    if (d.lost && slicing()) return; // only the connection broke: the pushed state will bring the result
+    if (d.lost && (slicing() || latest.result?.job !== had)) return; // only the reply got lost, the pushed state has it
     toast(d.error, true);
     if ($('sheet').dataset.state === 'peek') $('sheet').dataset.state = 'half';
     return;
