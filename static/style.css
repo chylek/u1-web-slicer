@@ -314,6 +314,8 @@ button:disabled {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  overflow-y: auto; /* several plates or long warnings scroll here, they must not push the tabs out */
+  min-height: 52px; /* the bar */
 }
 #result .rt {
   display: flex;
@@ -605,6 +607,7 @@ button:disabled {
   border-radius: 10px;
   padding: 8px 10px;
   font-size: 13px;
+  white-space: pre-line;
 }
 #result .warn span {
   flex: 1;
@@ -633,6 +636,7 @@ button:disabled {
 }
 #body {
   flex: 1;
+  min-height: 64px;
   overflow: auto;
   padding: 0 10px 12px;
   -webkit-overflow-scrolling: touch;
@@ -857,6 +861,7 @@ input[type='range'] {
   top: calc(72px + env(safe-area-inset-top, 0px));
   left: 50%;
   transform: translateX(-50%);
+  width: max-content; /* left: 50% would leave it only half of the screen */
   max-width: 88vw;
   padding: 10px 16px;
   border-radius: 12px;
@@ -864,6 +869,7 @@ input[type='range'] {
   border: 1px solid var(--line);
   z-index: 11;
   box-shadow: 0 8px 30px rgba(0, 0, 0, 0.4);
+  white-space: pre-line; /* one message per line */
 }
 #toast.err {
   background: #4a2420;
@@ -1393,6 +1399,9 @@ body.paint #views {
   font-weight: 400;
 }
 
+#result > * {
+  flex-shrink: 0;
+}
 #result .rbar {
   display: flex;
   align-items: center;
@@ -1403,6 +1412,13 @@ body.paint #views {
 }
 #result .rbar span {
   flex: 1;
+}
+#result .rbar b {
+  color: #ffd57a;
+  font-weight: 600;
+}
+#result:not(.min) .rbar b {
+  display: none; /* told in full below */
 }
 #result .rbar .ibtn {
   width: 32px;

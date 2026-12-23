@@ -10,6 +10,15 @@ const el = (tag, cls, txt) => {
   if (txt != null) e.textContent = txt;
   return e;
 };
+// names, colours and types come out of project files: they go in as text, never as innerHTML
+const two = (e, txt, small) => e.replaceChildren(String(txt), el('small', '', small));
+const swatch = (colour, txt) => {
+  const s = el('span'),
+    i = el('i');
+  i.style.background = colour;
+  s.append(i, txt);
+  return s;
+};
 
 // ---------- icons (stroke, 24 grid)
 const ICONS = {
@@ -370,9 +379,9 @@ const ink = (c) => {
 };
 const chipBg = (n) => {
   // mix colour + a corner striped with its components
-  if (n <= nPhys()) return fcol(n);
-  const m = mix[n - nPhys() - 1],
-    st = 28 / m.ids.length;
+  const m = mix[n - nPhys() - 1];
+  if (!m) return colour(n);
+  const st = 28 / m.ids.length;
   return `linear-gradient(135deg, ${colour(n)} 0 72%, ${m.ids.map((id, i) => `${fcol(id)} ${72 + i * st}% ${72 + (i + 1) * st}%`).join(', ')})`;
 };
 // mix rows (Orca mixed_filament_definitions): pairs 'a,b,en,custom,pctB'; 3-4 components add 'g<ids>' + 'w<w1/w2/..>'
@@ -412,7 +421,10 @@ function parseMix(s) {
     .filter((m) => m.en && m.ids.every(Boolean));
 }
 const mixLabel = (m) => `${m.ids.join('+')} · ${m.grad ? `${m.grad[0]}→${m.grad[1]} % up` : m.weights.join('/')} %`;
-const fname = (n) => (n <= nPhys() ? `${S.filaments[n - 1].type}` : mixLabel(mix[n - nPhys() - 1]));
+const fname = (n) => {
+  const m = mix[n - nPhys() - 1];
+  return n <= nPhys() ? S.filaments[n - 1].type : m ? mixLabel(m) : 'no longer there';
+};
 const sameRecipe = (m, ids, ws) => {
   const k = (i, w) =>
     i
@@ -445,8 +457,9 @@ function toast(t, err) {
   e.className = err ? 'err' : '';
   e.hidden = false;
   clearTimeout(toastT);
-  toastT = setTimeout(() => (e.hidden = true), err ? 6000 : 2500);
+  toastT = setTimeout(() => (e.hidden = true), err ? Math.max(6000, 60 * t.length) : 2500); // long ones need reading time
 }
+$('toast').onclick = () => ($('toast').hidden = true);
 function summary() {
   if (!S) return;
   $('sumTitle').textContent = projName || 'New project';
@@ -585,7 +598,7 @@ function makeObj(o, parts) {
     mesh.userData.obj = ob;
     if (type !== 'normal_part') mesh.renderOrder = 2;
     g.add(mesh);
-    const part = {mesh, key, paint, type};
+    const part = {mesh, key, paint, saved: paint, type}; // paint = what is shown, saved = what the server has
     ob.parts.push(part);
     setLeaves(part, pp);
   });
@@ -617,8 +630,14 @@ async function apply(st = latest) {
   }
   if (seq !== loading) return; // a newer state arrived meanwhile
   const at = S && plateOffset(curPlate);
+  const brush = PM && mix[PM.state - nPhys() - 1]?.raw; // painting with a mix: its number can change, or it is gone
   S = st;
   mix = parseMix(st.mix || '');
+  if (brush) PM.state = nPhys() + 1 + mix.findIndex((m) => m.raw === brush);
+  if (PM && (brush ? PM.state === nPhys() : PM.state > nPhys() + mix.length)) {
+    PM.state = Math.min(2, nPhys());
+    toast(`The colour you were painting with is gone, now it is filament ${PM.state}`, true);
+  }
   projName = st.name || '';
   $('projName').textContent = projName || 'New project';
   buildPlates(st);
@@ -647,9 +666,8 @@ async function apply(st = latest) {
       o.gid = so.gid;
       objs.push(o);
     } else if (o.gid !== so.gid) {
-      const g = so.gid;
-      o.gid = g;
-      if (!(PM && PM.o === o && PM.busy)) refreshPaint(o, g);
+      o.gid = so.gid;
+      o.painted = refreshPaint(o, so.gid);
     } // same mesh, new paint/names (incl. undo/redo)
     o.lock = so.lock || null;
     o.role = so.role || null;
@@ -690,6 +708,7 @@ async function apply(st = latest) {
   showSlicing();
   $('undo').disabled = !st.can_undo;
   $('redo').disabled = !st.can_redo;
+  if (PM) pbChips();
   globalSettings();
   refresh();
   if (PROFS && st.profiles_rev === profsRev) profilesCard();
@@ -701,8 +720,10 @@ async function apply(st = latest) {
   else {
     $('result').hidden = true;
     $('slice').classList.remove('quiet', 'attn');
-    if (PV) closePreview();
   }
+  if (pvWant && (!st.result?.ok || PV?.parts.some((P) => P.plate > plateGroups.length))) closePreview();
+  else if (pvWant && pvWant !== pvKey(st.result)) openPreview(st.result); // sliced again, here or by someone else
+  for (const P of PV?.parts || []) P.grp.position.copy(plateOffset(P.plate)); // another plate more or less moves the grid
   pruneGeo();
   shown = st.rev;
 }
@@ -789,6 +810,7 @@ function setPlate(p) {
   view(lastView);
   objList();
   showWipe();
+  if (PV) pvLayer(); // it names the layers of the current plate
 }
 
 function bedMesh(b) {
@@ -1128,7 +1150,7 @@ function pickFilament(cur, onPick, partOf) {
     b.style.background = chipBg(i);
     b.style.color = i > nPhys() ? '#fff' : ink(fcol(i));
     if (i > nPhys()) b.style.textShadow = '0 1px 2px #000';
-    b.innerHTML = `${i}<small>${fname(i)}</small>`;
+    two(b, i, fname(i));
     b.onclick = () => {
       onPick(i);
       closeModal();
@@ -1247,7 +1269,8 @@ function objRows(L, list) {
     const nm = el('span', 'n', o.name + (o.cfg && Object.keys(o.cfg).length ? ' •' : ''));
     if (o.lock) {
       const lk = el('span', 'ptype lock');
-      lk.innerHTML = `${icon('lock').replace('<svg', '<svg width="11" height="11" style="vertical-align:-1px"')} ${o.lock.by}`;
+      lk.innerHTML = icon('lock').replace('<svg', '<svg width="11" height="11" style="vertical-align:-1px"');
+      lk.append(' ' + o.lock.by);
       lk.title = 'Checked out — edits are blocked until it is checked in or released';
       nm.prepend(lk);
     }
@@ -1515,7 +1538,7 @@ async function colourMapDialog(source) {
     from.style.background = t.colour;
     from.style.color = ink(t.colour);
     const info = el('span', 'n');
-    info.innerHTML = `${t.colour}<small>${t.parts ? t.parts + ' parts' : ''}${t.parts && t.painted ? ' · ' : ''}${t.painted ? 'painted' : ''}</small>`;
+    two(info, t.colour, [t.parts && t.parts + ' parts', t.painted && 'painted'].filter(Boolean).join(' · '));
     const to = el('span', 'tile'),
       lab = el('span', 'n'),
       de = el('span', 'de');
@@ -1523,7 +1546,7 @@ async function colourMapDialog(source) {
       to.style.background = o.colour;
       to.textContent = o.kind === 'phys' ? o.ext : 'M';
       to.style.color = ink(o.colour);
-      lab.innerHTML = `${optLabel(o)}<small>${o.colour}</small>`;
+      two(lab, optLabel(o), o.colour);
       de.textContent = `ΔE ${o.de}`;
       de.className = 'de ' + deClass(o.de);
     };
@@ -1714,7 +1737,7 @@ function filTab() {
     el(
       'small',
       'mut',
-      'Tap a filament to pick its colour, Orca preset (PLA, PETG, TPU…) or temperatures. Sync from the printer picks presets automatically.'
+      'Tap a filament to pick its colour, Orca preset (PLA, PETG, TPU…) or temperatures. Map colours to the printer… takes over the loaded spools with their presets.'
     )
   );
   F.append(c1);
@@ -2572,14 +2595,19 @@ function partModal(o, i) {
   modal(`${o.name} · ${p.name}`, box, [reset, ok], o.id);
 }
 
+// row of the Projects and Add object dialogs
+function pickRow(ic, t, sub, fn) {
+  const b = el('button'),
+    x = el('span');
+  b.innerHTML = `<span class="ic">${icon(ic)}</span>`;
+  two(x, t, sub);
+  b.append(x);
+  b.onclick = fn;
+  return b;
+}
 $('addBtn').onclick = () => {
   const box = el('div', 'flist');
-  const act = (ic, t, sub, fn) => {
-    const b = el('button');
-    b.innerHTML = `<span class="ic">${icon(ic)}</span><span>${t}<small>${sub}</small></span>`;
-    b.onclick = fn;
-    box.append(b);
-  };
+  const act = (...row) => box.append(pickRow(...row));
   act('up', 'Import STL / 3MF / ZIP', 'from this device — a zip can hold many models', () => {
     closeModal();
     $('add').click();
@@ -2600,14 +2628,15 @@ $('addBtn').onclick = () => {
 };
 
 // ---------- colour painting (Orca paint_color per triangle)
-let PM = null; // {o, tool, size, angle, state, pending: Map(part -> Map(state -> Set(tri)))}
+let PM = null; // {o, tool, size, angle, state, pending: Map(part -> Map(state -> Set(tri))), stroke, dots}
 async function refreshPaint(o, gid) {
   const g = await call('/api/paint/' + gid);
-  if (!g || o.gid !== gid) return;
+  if (o.gid !== gid) return; // something newer is on its way
+  if (!g) return (o.gid = null); // the next state tries again
   (g.parts || []).forEach((pb, i) => {
     const p = o.parts[i];
     if (!p) return;
-    p.paint = pb ? b64(pb.s) : null;
+    p.paint = p.saved = pb ? b64(pb.s) : null;
     setLeaves(p, pb);
   });
   recolour();
@@ -2721,7 +2750,7 @@ function paintTris(p, pi, tris) {
   if (!pend) PM.pending.set(pi, (pend = new Map()));
   let set = pend.get(st);
   if (!set) pend.set(st, (set = new Set()));
-  if (!PM.was.has(pi)) PM.was.set(pi, p.paint.slice()); // for a fill that fails
+  if (p.paint === p.saved) p.paint = p.paint.slice(); // `saved` is needed again when the fill fails
   for (const t of tris) {
     if (p.paint[t] === st) continue;
     p.paint[t] = st;
@@ -2769,9 +2798,9 @@ function paintAt(e) {
     return paintTris(p, pi, out);
   }
   addDot(h, o);
-  // stroke sample (world); spaced at ~1/3 radius
+  // stroke sample (coordinates of the object's plate); spaced at ~1/3 radius
   const last = PM.stroke.at(-1),
-    wp = h.point;
+    wp = h.point.clone().sub(plateOffset(o.plate));
   if (
     !last ||
     last.pi !== pi ||
@@ -2817,19 +2846,17 @@ function addDot(h, o) {
   d.lookAt(h.point.clone().addScaledVector(n, 1));
   PM.dots.add(d);
 }
-function clearDots() {
-  if (PM?.dots) {
-    scene.remove(PM.dots);
-    PM.dots.children.forEach((d) => d.material.dispose());
-    PM.dots = null;
-  }
+function clearDots(dots) {
+  dots?.removeFromParent();
+  dots?.children.forEach((d) => d.material.dispose());
 }
 function cancelStroke() {
   // second finger = navigation: drop the stroke and its preview
   if (!PM) return;
   PM.stroke = [];
   painting = false;
-  clearDots();
+  clearDots(PM.dots);
+  PM.dots = null;
   recolour();
 }
 function previewTris(p, tris) {
@@ -2843,52 +2870,30 @@ function previewTris(p, tris) {
   }
   c.needsUpdate = true;
 }
+// send what was painted since the last time. All of it is queued before the first wait: Slice and closing Paint rely on it
 async function flushPaint() {
   if (!PM) return;
-  PM.busy = true;
-  try {
-    await sendPaint();
-  } finally {
-    if (PM) {
-      PM.busy = false;
-      clearDots();
-    }
-  }
-}
-async function sendPaint() {
-  if (PM.stroke.length) {
-    // adaptive brush stroke -> server (Orca paint trees), then fetch the exact result
-    const o = PM.o,
-      byPart = {};
-    for (const s of PM.stroke) (byPart[s.pi] ??= []).push({center: s.center, radius: s.radius});
-    PM.stroke = [];
-    const st = PM.state;
-    for (const [pi, strokes] of Object.entries(byPart)) {
-      const r = await op({op: 'paint_brush', id: o.id, part: +pi, filament: st, strokes});
-      if (r) {
-        o.gid = r.gid;
-        await refreshPaint(o, r.gid);
-      } else recolour(); // not painted: the preview goes
-    }
-  }
-  if (!PM || !PM.pending.size) return;
-  const jobs = [...PM.pending],
-    was = PM.was,
-    parts = PM.o.parts;
-  PM.pending = new Map();
-  PM.was = new Map();
-  for (const [pi, m] of jobs) {
+  const {o, state, stroke, pending, dots} = PM,
+    byPart = {},
+    jobs = [];
+  Object.assign(PM, {stroke: [], pending: new Map(), dots: null});
+  // adaptive brush stroke -> Orca paint trees on the server; the exact result comes back with the state
+  for (const {pi, center, radius} of stroke) (byPart[pi] ??= []).push({center, radius});
+  for (const [pi, strokes] of Object.entries(byPart))
+    jobs.push({op: 'paint_brush', part: +pi, filament: state, strokes});
+  for (const [part, m] of pending) {
     const set = Object.fromEntries([...m].filter(([, s]) => s.size).map(([st, s]) => [st, [...s]]));
-    if (!Object.keys(set).length) continue;
-    const r = await op({op: 'paint', id: PM.o.id, part: pi, set});
-    if (r && PM) {
-      PM.o.gid = r.gid;
-      await refreshPaint(PM.o, r.gid);
-    } else if (!r) {
-      parts[pi].paint = was.get(pi);
-      recolour();
-    }
+    if (Object.keys(set).length) jobs.push({op: 'paint', part, set});
   }
+  await Promise.all(
+    jobs.map(async (j) => {
+      const p = o.parts[j.part];
+      if (await op({...j, id: o.id})) await o.painted;
+      else if (p) p.paint = p.saved; // not painted: the preview goes
+    })
+  );
+  clearDots(dots);
+  if (jobs.length) recolour();
 }
 function pbChips() {
   const C = $('pbChips');
@@ -2927,7 +2932,6 @@ function openPaint(o) {
     angle: 30,
     state: Math.min(2, nPhys()),
     pending: new Map(),
-    was: new Map(),
     stroke: [],
   };
   document.body.classList.add('paint');
@@ -2989,7 +2993,7 @@ $('pbRepl').onclick = async () => {
     b.style.background = chipBg(i);
     b.style.color = i > nPhys() ? '#fff' : ink(fcol(i));
     if (i > nPhys()) b.style.textShadow = '0 1px 2px #000';
-    b.innerHTML = `${i}<small>${fname(i)}</small>`;
+    two(b, i, fname(i));
     b.onclick = () => {
       closeModal();
       pickFilament(0, async (to) => {
@@ -3171,18 +3175,32 @@ async function pvLoad(job) {
   grp.add(mesh);
   return {meta, tool, typ, ends, colA, geo, mat, grp};
 }
+const pvJobs = (r) => (r.plates || [{...r, plate: 1}]).filter((x) => x.ok); // the plates that have layers
+const pvKey = (r) =>
+  pvJobs(r)
+    .map((x) => `${x.plate}:${x.job}`)
+    .join();
+let pvWant = null; // key of the layers that are shown or being loaded
 // r = slice result: every sliced plate is shown at its own place on the bed
 async function openPreview(r) {
+  closePaint();
+  const jobs = pvJobs(r),
+    key = pvKey(r);
+  if (pvWant === key) return;
+  pvWant = key;
   toast('Loading preview…');
-  const jobs = (r.plates || []).filter((x) => x.ok).map((x) => ({job: x.job, plate: x.plate}));
-  if (!jobs.length) jobs.push({job: r.job, plate: 1});
   let parts;
   try {
     parts = await busy(Promise.all(jobs.map((j) => pvLoad(j.job))));
   } catch (e) {
+    if (pvWant !== key) return;
+    closePreview();
     return toast(e.message, true);
   }
+  if (pvWant !== key) return; // closed, or another slice is wanted by now
+  const sheet = PV ? $('sheet').dataset.state : 'peek'; // layers that are only replaced leave the sheet alone
   closePreview();
+  pvWant = key;
   parts.forEach((p, i) => {
     p.plate = jobs[i].plate;
     p.grp.position.copy(plateOffset(p.plate));
@@ -3202,7 +3220,7 @@ async function openPreview(r) {
   $('pvLo').value = 0;
   $('pvSlider').value = nl - 1;
   $('prevbar').hidden = false;
-  $('sheet').dataset.state = 'peek';
+  $('sheet').dataset.state = sheet;
   placePrevbar();
   setMode('prev');
   selected = null;
@@ -3230,28 +3248,20 @@ function pvColour(mode) {
   for (const b of $('pvMode').children) b.classList.toggle('on', b.dataset.m === mode);
   const leg = $('pvLegend');
   leg.innerHTML = '';
-  if (mode === 'tool')
-    S.filaments.forEach((f, i) => {
-      const s = el('span');
-      s.innerHTML = `<i style="background:${f.colour}"></i>${i + 1}`;
-      leg.append(s);
-    });
+  if (mode === 'tool') S.filaments.forEach((f, i) => leg.append(swatch(f.colour, i + 1)));
   else
     [...new Set(PV.parts.flatMap((P) => [...new Set(P.typ)].map((t) => [t, P.meta.types[t]])).map((x) => x.join('|')))]
       .map((x) => x.split('|'))
       .sort((p, q) => p[0] - q[0])
-      .forEach(([t, name]) => {
-        const s = el('span');
-        s.innerHTML = `<i style="background:${TYPECOL[t]}"></i>${name}`;
-        leg.append(s);
-      });
+      .forEach(([t, name]) => leg.append(swatch(TYPECOL[t], name)));
 }
 // range mode: layers lo..hi (below hi dimmed); single mode: only hi
 function pvLayer(e) {
   const lo = $('pvLo'),
     hi = $('pvSlider'),
     one = $('pvDual').classList.contains('one');
-  if (+lo.value > +hi.value) e?.target === lo ? (lo.value = hi.value) : (hi.value = lo.value); // thumbs don't cross
+  // the thumbs don't cross; the bottom one plays no part in single mode
+  if (!one && +lo.value > +hi.value) e?.target === hi ? (hi.value = lo.value) : (lo.value = hi.value);
   const H0 = +hi.value,
     B0 = one ? H0 : +lo.value,
     m = +hi.max || 1,
@@ -3267,8 +3277,9 @@ function pvLayer(e) {
   $('pvDual').style.setProperty('--a', B0 / m);
   $('pvDual').style.setProperty('--b', H0 / m);
   lo.style.zIndex = B0 > m / 2 ? 2 : ''; // both thumbs at the top: the bottom one must stay grabbable
-  const P = PV.parts.find((p) => p.plate === curPlate) || PV.parts[0],
-    H = Math.min(H0, P.ends.length - 1),
+  const P = PV.parts.find((p) => p.plate === curPlate);
+  if (!P) return ($('pvLayer').textContent = `Plate ${curPlate} has no layers`);
+  const H = Math.min(H0, P.ends.length - 1),
     B = Math.min(B0, H),
     z = P.meta.layers;
   $('pvLayer').textContent =
@@ -3281,6 +3292,7 @@ function setMode(m) {
   for (const b of $('modeSeg').children) b.classList.toggle('on', b.dataset.mode === m);
 }
 function closePreview() {
+  pvWant = null;
   setMode('prep');
   if (!PV) return;
   for (const P of PV.parts) {
@@ -3516,7 +3528,7 @@ addEventListener(
     lifted(e);
     if (painting) {
       painting = false;
-      if (PM && PM.tool === 'fill' && e.pointerType === 'touch' && !PM.stroke.length) paintAt(e); // fill = a tap
+      if (PM && e.pointerType === 'touch' && !PM.stroke.length) paintAt(e); // a tap: one fill, or one dot of the brush
       flushPaint();
       return;
     }
@@ -3614,12 +3626,7 @@ $('fileBtn').onclick = async () => {
   const fs = await call('/api/files'),
     box = el('div', 'flist');
   if (!fs) return;
-  const act = (ic, t, sub, fn) => {
-    const b = el('button');
-    b.innerHTML = `<span class="ic">${icon(ic)}</span><span>${t}<small>${sub}</small></span>`;
-    b.onclick = fn;
-    box.append(b);
-  };
+  const act = (...row) => box.append(pickRow(...row));
   const go = (p) => {
     closeModal();
     toast('Loading…');
@@ -3700,9 +3707,7 @@ function notes(lines, items) {
 function defaultName(d) {
   const types = [...new Set(S.filaments.map((f) => f.type))].join('-'),
     t = (d.time || '').replace(/\s*\d+s$/, '').replace(/\s+/g, '');
-  return [projName || 'u1web', (S.result?.plates?.length || 0) > 1 ? 'plate' + d.plate : '', types, t]
-    .filter(Boolean)
-    .join('_');
+  return [projName || 'u1web', S.plates > 1 ? 'plate' + d.plate : '', types, t].filter(Boolean).join('_');
 }
 async function askName(d) {
   const n = prompt('File name on the printer', defaultName(d));
@@ -3759,6 +3764,7 @@ function plateResult(R, d, multi) {
   R.append(top);
   const a = el('a');
   a.href = d.gcode;
+  a.download = ''; // the server names the file; without this an error would replace the whole page
   a.innerHTML = `<span class="ic">${icon('dl')}</span>G-code`;
   const pr = el('div', 'rt'),
     send = el('button', 'btn2'),
@@ -3798,7 +3804,7 @@ function plateResult(R, d, multi) {
 }
 // Slice joins an object hanging in the air with the one it touches: right for a hat, wrong for one lifted by accident
 const mergedNote = (d) =>
-  `Joined before slicing: ${d.merged.join(', ')}. If you did not want that: Undo, then Drop onto the bed.`;
+  ['Joined before slicing:', ...d.merged, 'If you did not want that: Undo, then Drop onto the bed.'].join('\n');
 function showResult(d) {
   const R = $('result');
   R.hidden = false;
@@ -3806,6 +3812,13 @@ function showResult(d) {
   R.innerHTML = '';
   $('slice').classList.toggle('attn', !!d.stale || !d.ok);
   $('slice').classList.toggle('quiet', !!d.ok && !d.stale);
+  const pls = d.plates || [{...d, plate: 1}],
+    nums = (l) => `plate ${l.join(', ')}`,
+    bad = pls.filter((p) => !p.ok).map((p) => p.plate),
+    printed = new Set(objs.filter((o) => !o.role).map((o) => o.plate)),
+    // Claude can slice a single plate
+    left = d.stale ? [] : [...printed].filter((n) => !pls.some((p) => p.plate === n)).sort((p, q) => p - q);
+  if (left.length || bad.length) $('slice').classList.replace('quiet', 'attn');
   const bar = el('div', 'rbar'),
     tg = el('button', 'ibtn'),
     x = el('button', 'ibtn');
@@ -3818,6 +3831,14 @@ function showResult(d) {
     tg,
     x
   );
+  // what the collapsed panel would hide
+  const hint = [
+    bad.length && nums(bad) + ' failed',
+    left.length && nums(left) + ' not sliced',
+    d.warning && 'warning',
+    d.merged?.length && 'objects joined',
+  ].filter(Boolean);
+  if (d.ok && hint.length) bar.firstChild.append(el('b', '', ' · ⚠ ' + hint.join(', ')));
   tg.innerHTML = icon('chev');
   tg.title = 'Collapse / expand';
   tg.onclick = () => {
@@ -3834,14 +3855,15 @@ function showResult(d) {
     return;
   }
   if (d.merged?.length) R.append(el('div', 'warn', '⚠ ' + mergedNote(d)));
-  const pls = d.plates || [{...d, plate: 1}],
-    multi = pls.length > 1;
-  if (multi)
+  const multi = S.plates > 1;
+  if (left.length)
+    R.append(el('div', 'warn', `⚠ Not sliced yet: ${nums(left)}. Tap Slice, the other plates keep their G-code`));
+  if (pls.length - bad.length > 1)
     R.append(
       el(
         'div',
         'rsum',
-        `${pls.length} plates · ${d.time} · ${d.grams} g total — each plate is its own G-code, print them one after another`
+        `${pls.length - bad.length} plates · ${d.time} · ${d.grams} g total — each plate is its own G-code, print them one after another`
       )
     );
   if (d.stale) {
@@ -3879,9 +3901,7 @@ function showResult(d) {
       b.style.flex = g;
       b.style.background = fcol(i + 1);
       bars.append(b);
-      const s = el('span');
-      s.innerHTML = `<i style="background:${fcol(i + 1)}"></i>${i + 1}: ${g.toFixed(1)} g`;
-      leg.append(s);
+      leg.append(swatch(fcol(i + 1), `${i + 1}: ${g.toFixed(1)} g`));
     });
     R.append(bars, leg);
   }
@@ -3916,20 +3936,23 @@ function showSlicing() {
 $('slice').onclick = async () => {
   if (slicing()) return postJ('/api/slice_abort'); // second tap = abort
   closePreview();
+  closePaint();
   asked = true;
   showSlicing();
-  await lastEdit; // a value typed just before the tap belongs to this slice
+  await lastEdit; // a value typed or a stroke painted just before the tap belongs to this slice
   const had = latest.result?.job,
     d = await busy(req('/api/slice', {method: 'POST', body: '{}'}));
   asked = false;
   showSlicing();
   if (!d.ok) {
     if (d.lost && (slicing() || latest.result?.job !== had)) return; // only the reply got lost, the pushed state has it
-    toast(d.error, true);
+    toast(d.error, !d.aborted);
     if ($('sheet').dataset.state === 'peek') $('sheet').dataset.state = 'half';
     return;
   }
-  await openPreview(d);
+  if (PM)
+    toast('Sliced: tap Layers to see it'); // painting again meanwhile: not under the brush
+  else await openPreview(d);
   if (d.reused) toast('Nothing changed since the last slice — showing it');
   else if (d.error)
     toast(d.error, true); // some plates failed, the others are fine
