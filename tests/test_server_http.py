@@ -138,9 +138,9 @@ def test_time_limit_hits_only_its_own_plate_and_says_so(srv, monkeypatch):
 
 def test_orca_names_the_bad_setting(srv):
     srv.box()
-    srv.plan.write_text(
-        "say Param values in 3mf/config error: \nsay sparse_infill_density: 150% not in range [0,100]\n"
-        "say [error] run found error, return -18, exit...\nfail"
+    srv.plan.write_text(  # two streams: they arrive mixed
+        "err Param values in 3mf/config error: \nsay [error] run found error, return -18, exit...\n"
+        "err sparse_infill_density: 150% not in range [0,100]\nsay [info] stop enter\nfail"
     )
     assert "(sparse_infill_density): 150% not in range [0,100]" in srv.ok("/api/slice", {})["error"]
     srv.plan.write_text("say [error] got error when validate: Layer height cannot exceed nozzle diameter.\nfail")
@@ -154,6 +154,9 @@ def test_failed_start_leaves_the_server_idle(srv):
     code, r = srv("/api/slice", {})
     assert code == 400 and "layer height" in r["error"]
     assert not srv.S.slicing and srv.ok("/api/slice_progress")["stage"] == ""
+    del srv.S.st["overrides"]["layer_height"]  # the same on one object, from a file
+    srv.S.st["objects"][0]["cfg"]["layer_height"] = "0"
+    assert srv("/api/slice", {}) == (400, {"error": "the layer height of Box must be more than 0 mm"})
 
 
 def test_old_jobs_are_deleted_but_never_unmarked_or_current_ones(srv, monkeypatch):

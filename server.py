@@ -202,7 +202,8 @@ def slice_plate(p):
         return dict(res, ok=False, error="aborted"), g
     t = time.time()
     PROGRESS["t0"] = t
-    po = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    with open(d / "orca.err", "wb") as err:  # not into the log: docker mixes the two streams in the middle of a message
+        po = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=err, text=True, errors="replace")
     PROC[:] = [(po, job)]
     if ABORT.is_set():
         kill_cli(po, job)
@@ -251,7 +252,7 @@ def slice_plate(p):
         if warn:
             res["warning"] = " · ".join(warn)
     else:
-        log = orca_reason(lines)
+        log = orca_reason([*(d / "orca.err").read_text(errors="replace").splitlines(), *lines])
         res.update(ok=False, error=(err or "slicing failed").strip() + (" | " + log if log else ""))
         try:  # Orca's real reason sits in result.json's per-plate warning_message, not in error_string
             why = [x.get("warning_message") for x in json.loads(rj.read_text()).get("sliced_plates", [])]

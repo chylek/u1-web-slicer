@@ -88,7 +88,7 @@ def new_session(tmp_path):
 
 # ---------- the server, with a stand-in for the Orca CLI
 ORCA = """#!{python}
-# FAKE: "sleep s", "say text" (a log line) or "fail"
+# FAKE: "sleep s", "say text" (a log line), "err text" (on stderr) or "fail"
 import pathlib, sys, time
 out = pathlib.Path(sys.argv[sys.argv.index("--outputdir") + 1])
 for ln in pathlib.Path({plan!r}).read_text().splitlines():
@@ -97,6 +97,8 @@ for ln in pathlib.Path({plan!r}).read_text().splitlines():
         time.sleep(float(v))
     elif k == "say":
         print(v, flush=True)
+    elif k == "err":
+        print(v, file=sys.stderr, flush=True)
     elif k == "fail":
         sys.exit(1)
 g = ";TYPE:Outer wall\\n;Z:0.2\\n;HEIGHT:0.2\\nG1 Z0.2\\nG1 X10 Y10 F600\\nG1 X20 Y10 E1\\nG1 X20 Y20 E1\\n"

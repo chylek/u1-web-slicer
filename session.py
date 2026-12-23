@@ -2998,8 +2998,9 @@ class Session:
         -> (the rows, {filament number: (layer height, shares)} of the fades too small for Orca: it prints them flat)"""
         rows, flat = self.mixes(), {}
         f = lambda v, k, d: float(str(threemf.scalar(v.get(k)) or d).split(",")[0])
-        if f(self._settings(), "layer_height", 0.2) <= 0:
-            raise ValueError("the layer height must be more than 0 mm")
+        for o in (None, *objs):
+            if f(self._settings(o), "layer_height", 0.2) <= 0:
+                raise ValueError(f"the layer height{' of ' + o['name'] if o else ''} must be more than 0 mm")
         for n, rec in enumerate(self.mix_rows()):
             if len(rec) < 3:
                 continue
