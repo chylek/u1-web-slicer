@@ -2721,6 +2721,7 @@ function paintTris(p, pi, tris) {
   if (!pend) PM.pending.set(pi, (pend = new Map()));
   let set = pend.get(st);
   if (!set) pend.set(st, (set = new Set()));
+  if (!PM.was.has(pi)) PM.was.set(pi, p.paint.slice()); // for a fill that fails
   for (const t of tris) {
     if (p.paint[t] === st) continue;
     p.paint[t] = st;
@@ -2867,12 +2868,15 @@ async function sendPaint() {
       if (r) {
         o.gid = r.gid;
         await refreshPaint(o, r.gid);
-      }
+      } else recolour(); // not painted: the preview goes
     }
   }
   if (!PM || !PM.pending.size) return;
-  const jobs = [...PM.pending];
+  const jobs = [...PM.pending],
+    was = PM.was,
+    parts = PM.o.parts;
   PM.pending = new Map();
+  PM.was = new Map();
   for (const [pi, m] of jobs) {
     const set = Object.fromEntries([...m].filter(([, s]) => s.size).map(([st, s]) => [st, [...s]]));
     if (!Object.keys(set).length) continue;
@@ -2880,6 +2884,9 @@ async function sendPaint() {
     if (r && PM) {
       PM.o.gid = r.gid;
       await refreshPaint(PM.o, r.gid);
+    } else if (!r) {
+      parts[pi].paint = was.get(pi);
+      recolour();
     }
   }
 }
@@ -2913,7 +2920,16 @@ function pbTri() {
 function openPaint(o) {
   closePreview();
   selected = o;
-  PM = {o, tool: 'brush', size: 4, angle: 30, state: Math.min(2, nPhys()), pending: new Map(), stroke: []};
+  PM = {
+    o,
+    tool: 'brush',
+    size: 4,
+    angle: 30,
+    state: Math.min(2, nPhys()),
+    pending: new Map(),
+    was: new Map(),
+    stroke: [],
+  };
   document.body.classList.add('paint');
   $('paintbar').hidden = false;
   $('sheet').dataset.state = 'peek';
@@ -3503,14 +3519,16 @@ addEventListener(
       return;
     }
     if (PM || down?.id !== e.pointerId) return;
-    const moved =
-      Math.hypot(e.clientX - down.x, e.clientY - down.y) > (e.pointerType === 'touch' ? 12 : tc.dragging ? 2 : 6);
+    const finger = e.pointerType === 'touch',
+      way = Math.hypot(e.clientX - down.x, e.clientY - down.y),
+      moved = way > (finger ? 12 : tc.dragging ? 3 : 6);
     down = null;
     if (tc.dragging) {
       // its handles reach over the neighbours: a tap on one of them means that object
-      const o = !moved && pick(e)?.object.userData.obj;
+      const o = !moved && pick(e)?.object.userData.obj,
+        tap = way <= (finger ? 4 : 3); // a shaky tap on a handle is no move; a bit more is a small correction
+      if (tap || (o && o !== selected)) cancelDrag();
       if (!o || o === selected) return;
-      cancelDrag();
     }
     if (drag) {
       const d = drag;
