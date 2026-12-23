@@ -144,7 +144,8 @@ TOOLS = {
     ),
     "new_project": ("Start an empty Snapmaker U1 project (4 filaments).", {}, lambda a: http("/api/new", {})),
     "add_model": (
-        "Add an STL/3MF/ZIP (path in the models folder, or absolute) to a plate (default 1); auto-arranges. A "
+        "Add an STL/3MF/ZIP (path in the models folder, or absolute) to a plate (default 1, plates+1 creates a new "
+        "one) and arrange that plate; msg says when it ended up on another plate. A "
         "zip is unpacked into <models>/uploads/<name>/ (STL/3MF only; the reply lists `ignored` files) and a "
         "zip inside the models folder is then deleted.",
         {"path": {"type": "string"}, "plate": PLATE},
@@ -198,7 +199,7 @@ TOOLS = {
     "transform_object": (
         "Absolute placement: x/y of the bbox centre and z = bottom height in mm (0 = on the bed; omitted = unchanged), "
         "rotation in degrees (number = about Z, or [x, y, z] with R = Rz·Ry·Rx), scale in % (number = uniform, "
-        "or [x, y, z] along the object's own axes), "
+        "or [x, y, z] along the object's own axes, negative = mirrored), "
         "optional rename. Orca refuses to slice an object floating above the bed.",
         {
             "object": OBJ,
@@ -227,7 +228,8 @@ TOOLS = {
     ),
     "split_object": (
         "Split an object's disconnected pieces (e.g. a multi-part STL plate) into separate objects (default, each "
-        "dropped to the bed, modifiers stay with the largest) or into parts of the same object.",
+        "dropped to the bed; a modifier or negative volume goes with every piece it reaches) or into parts of the same "
+        "object.",
         {"object": OBJ, "to": {"type": "string", "enum": ["objects", "parts"], "default": "objects"}},
         lambda a: op(op="split", id=a["object"], to=a.get("to", "objects")),
     ),
@@ -307,8 +309,9 @@ TOOLS = {
         lambda a: op(op="mix_del", index=a["index"]),
     ),
     "add_primitive": (
-        "Add a new object: box, cylinder or sphere with size [x, y, z] mm (default 20 mm), optional position "
-        "and filament.",
+        "Add a new object: box, cylinder or sphere with size [x, y, z] mm (default 20 mm), optional filament and "
+        "position of its centre (only x or y: the other one is the bed centre; neither: a free spot). plates+1 creates "
+        "a new plate.",
         {
             "shape": {"type": "string", "enum": ["box", "cylinder", "sphere"]},
             "size": {"type": "array", "items": {"type": "number"}},
@@ -318,26 +321,15 @@ TOOLS = {
             "name": {"type": "string"},
             "plate": PLATE,
         },
-        lambda a: (
-            op(
-                op="add_primitive",
-                shape=a.get("shape", "box"),
-                size=a.get("size", [20, 20, 20]),
-                x=a.get("x"),
-                y=a.get("y"),
-                ext=a.get("filament", 1),
-                name=a.get("name"),
-                plate=a.get("plate"),
-            )
-            if a.get("x") is not None
-            else op(
-                op="add_primitive",
-                shape=a.get("shape", "box"),
-                size=a.get("size", [20, 20, 20]),
-                ext=a.get("filament", 1),
-                name=a.get("name"),
-                plate=a.get("plate"),
-            )
+        lambda a: op(
+            op="add_primitive",
+            shape=a.get("shape", "box"),
+            size=a.get("size", [20, 20, 20]),
+            x=a.get("x"),
+            y=a.get("y"),
+            ext=a.get("filament", 1),
+            name=a.get("name"),
+            plate=a.get("plate"),
         ),
     ),
     "add_part": (
@@ -400,8 +392,9 @@ TOOLS = {
         lambda a: op(op="del_part", id=a["object"], part=part_index(a["object"], a["part"])),
     ),
     "merge_objects": (
-        "Group objects: the source object's solid parts (filament, settings, paint, world position kept) become parts "
-        "of the target object; the source object disappears.",
+        "Group objects: the source object's volumes (filament, settings, paint, world position kept) become parts "
+        "of the target object; the source object disappears. One that acts as a modifier, negative volume or support "
+        "blocker becomes such a volume. msg names settings that only whole objects can have and that are lost.",
         {"object": OBJ, "source": OBJ},
         lambda a: op(op="merge_object", id=a["object"], src=a["source"]),
     ),

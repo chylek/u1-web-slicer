@@ -95,7 +95,8 @@ def test_numbers_that_do_not_exist_are_refused(new_session):
             refused(s, "has no part", op=op, id="o1", part=bad, ext=1)
     for bad in (0, 3, 9):
         refused(s, "plate", op="del_plate", plate=bad)
-        refused(s, "plate", **BOX, plate=bad or -1)
+    for bad in (-1, 4, 9):  # 3 = a new one
+        refused(s, "plate", **BOX, plate=bad)
     refused(s, "plate 9", op="move", id="o1", m=s.obj("o1")["m"], plate=9)
     refused(s, "mix -1", op="mix_del", index=-1)
     refused(s, "mix 1", op="mix_del", index=1)

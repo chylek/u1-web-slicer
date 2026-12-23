@@ -258,7 +258,8 @@ class Session:
         self.rev, self.st, self.cfg = 0, None, None
         self.geos = GeoStore(self.dir / "blobs")
         self.dirty = set()
-        self._vcache = {}
+        self._boxes = {}  # bbox(): (mesh keys, matrix) -> box
+        self._sliced = {}  # plate -> what build() put into the 3MF that is being sliced, for after_slice()
         self.db = sqlite3.connect(self.dir / "history.db", check_same_thread=False)
         self.db.executescript(
             "create table if not exists hist(id integer primary key, state text, label text, ts real);"
@@ -310,8 +311,12 @@ class Session:
         cfg = self._get_cfg(st["cfg_id"])
         st["bed"] = threemf.bed(cfg)
         st.setdefault("locks", {})
+        w = st["wipe"]
+        if "fps" not in w and st.get("plates", 1) == 1:  # before 0.6 one measured footprint served every plate
+            w["seen"] = [[None, w["fp"]]]
         for o in st["objects"]:
             self.geos[o["gid"]]
+            o.setdefault("plate", 1)
             if o.get("lock"):  # before 0.6 a lock was kept in its object
                 st["locks"][o["id"]] = o.pop("lock")
         return st, cfg
@@ -329,7 +334,6 @@ class Session:
                 self.st, self.cfg, self.rev, self.edits = old
                 for gid in self.dirty - dirty:
                     self.geos.pop(gid, None)
-                    self._vcache.pop(gid, None)
                 self.dirty = dirty
                 raise
 
@@ -363,7 +367,7 @@ class Session:
         r = self.db.execute("select v from meta where k='cursor'").fetchone()
         return int(r[0]) if r else 0
 
-    def _commit(self, geo_changed=False, label=None, record=True):
+    def _commit(self, label=None, record=True):
         """store the state as it is now and send it to every window. Call it last in an op, inside _edit: a state that
         can't be written or shown fails here, before anything is kept"""
         import time
@@ -374,7 +378,7 @@ class Session:
                 self.geos.persist(gid)
         if record and self.st.get("result") and not str(label or "").startswith("open "):
             self.st["result"] = dict(self.st["result"], stale=True)  # the plate changed since slicing
-        self.st["wipe"]["need"] = [self.needs_tower(self.on_plate(p)) for p in range(1, self.nplates() + 1)]
+        self._wipe_state()
         self.rev += 1
         self.edits += record
         self.st["rev"] = self.rev
@@ -397,7 +401,6 @@ class Session:
         self.dirty.clear()
         gids = {o["gid"] for o in self.st["objects"]}
         self.geos.keep(gids)
-        self._vcache = {g: v for g, v in self._vcache.items() if g in gids}
         self._push(text)
 
     def _push(self, s=None):
@@ -569,30 +572,30 @@ class Session:
             out.append(d)
         return {"gid": gid, "shape": g.get("shape"), "parts": out}
 
-    def _tree_paint(self, o, parts, classify, st, detail, normal_ok=None):
-        """apply an adaptive (Orca TriangleSelector-style) paint to parts of o; classify works in object-local "
-        "coordinates"""
-        g = self.own_geo(o)
-        total = 0
+    def _tree_paint(self, o, parts, region, st, detail):
+        """paint the region with filament st in Orca paint trees. region(part) -> (triangle index, its corners in world
+        mm, classifier) of the triangles to look at, so a stretched object gets a round spot too.
+        Returns (triangles changed, any triangle in the region at all)"""
+        tree = lambda code, v, cl, st: paintree.paint(paintree.decode(code), v, cl, st, detail)
+        old, new, n = self.geos[o["gid"]]["parts"], {}, 0
         for i in parts:
-            p = g["parts"][i]
-            V = p["verts"]
-            paint_ = list(p["paint"]) if p.get("paint") else [None] * len(p["tris"])
-            changed = 0
-            for t, (a, b, c) in enumerate(p["tris"]):
-                v = (V[a], V[b], V[c])
-                if normal_ok and not normal_ok(v):
-                    continue
-                if classify(v) == 0:
-                    continue
-                old = paint_[t]
-                new = paintree.encode(paintree.paint(paintree.decode(old), v, classify, st, detail))
-                if new != old:
-                    paint_[t] = new
-                    changed += 1
-            p["paint"] = paint_ if any(paint_) else None
-            total += changed
-        return total
+            paint_ = list(old[i].get("paint") or [None] * len(old[i]["tris"]))
+            for t, v, cl in region(old[i]):
+                if cl(v) and (code := paintree.encode(tree(paint_[t], v, cl, st))) != paint_[t]:
+                    paint_[t] = code
+                    new[i] = paint_
+                    n += 1
+        if not n:  # nothing there, or all of it has that filament already: a filament that doesn't exist would tell
+            was = lambda i, t: (old[i].get("paint") or {t: None})[t]
+            return 0, any(
+                cl(v) and tree(was(i, t), v, cl, -1) != paintree.decode(was(i, t))
+                for i in parts
+                for t, v, cl in region(old[i])
+            )
+        g = self.own_geo(o)
+        for i, paint_ in new.items():
+            g["parts"][i]["paint"] = paint_ if any(paint_) else None
+        return n, True
 
     def paint(self, gid):
         return {"gid": gid, "parts": [self._paint_b64(p) for p in self.geos[gid]["parts"]]}
@@ -636,7 +639,6 @@ class Session:
         for o in ui["objects"]:
             o["gid"] = f"{tag}{o['gid']}"
         self.cfg = ui.pop("cfg")
-        self._vcache = {}
         n = self.st["next"] if self.st else 0  # object ids are never used again, not even in another project
         objs = []
         for o in ui["objects"]:
@@ -655,9 +657,7 @@ class Session:
                 }
             )
         w = ui["wipe"]
-        # ponytail: pre-slice guess. Real towers incl. brim measured -5..+42 (2 colours) to +55 (4 colours) at
-        # width 30; after_slice() replaces it with the real G-code footprint
-        w["fp"] = [-6, w["w"] * 1.85, -6, w["w"] * 1.85]
+        w["fp"] = [-6, 37, -6, 37]  # shown until a plate needs a tower, see tower()
         self.st = {
             "gap": self.gap() if self.st else GAP,
             "rev": self.rev,
@@ -678,7 +678,7 @@ class Session:
             "cfg_id": self._put_cfg(self.cfg),
         }
         self.fix_wipe()
-        self._commit(True, label=f"open {name}")
+        self._commit(label=f"open {name}")
         self.geos.keep({o["gid"] for o in objs}, shapes=False)
 
     def open(self, data, name, path=None):
@@ -699,7 +699,7 @@ class Session:
         several."""
         with self._edit():
             files = files or [(data, name)]
-            plate = self._plate(plate or 1)
+            plate = self._plate(plate or 1, new=True)
             ids, notes, self.add_skipped = [], [], []
             for d, n in files:
                 try:
@@ -715,10 +715,15 @@ class Session:
                     notes.append(note if len(files) == 1 else f"{n}: {note}")
             if not ids:
                 raise ValueError("nothing could be added")
-            self.add_msg = "colours: " + "; ".join(notes) if notes else None
-            self.arrange(commit=False, plate=plate)
+            self.arrange(plate)
+            self.fix_wipe()
+            on = sorted({o["plate"] for o in self.st["objects"] if o["id"] in ids})
+            notes = ["colours: " + "; ".join(notes)] if notes else []
+            if on != [plate]:
+                notes.append(f"added on plate {', '.join(map(str, on))}")
+            self.add_msg = "; ".join(notes) or None
             self._label = f"add {name}"
-            self._commit(True)
+            self._commit()
             return ids
 
     def _add_one(self, data, name, plate):
@@ -776,6 +781,12 @@ class Session:
             "plate": 1,
         }
         self.st["objects"].append(o)
+        return o
+
+    def _copy(self, src, gid, name, ext, pcfg):
+        """new object like src (place, plate, role, settings) with another geometry"""
+        o = self._new_obj(gid, name, src["m"], ext, src["cfg"])
+        o.update(pcfg=[dict(c) for c in pcfg], plate=src["plate"], **({"role": src["role"]} if src.get("role") else {}))
         return o
 
     # ---------- profiles (a library outside the undo history; applying one is an undoable edit)
@@ -915,23 +926,32 @@ class Session:
             return hits[0]
         raise KeyError(f"object '{ref}' not found" if not hits else f"name '{ref}' is ambiguous, use id")
 
-    def _verts(self, gid):
-        if gid not in self._vcache:
-            parts = self.geos[gid]["parts"]
-            solid = [
-                p for p in parts if p.get("type", "normal_part") == "normal_part"
-            ] or parts  # modifiers etc. don't count for size/placement
-            self._vcache[gid] = [v for p in solid for v in p["verts"]]
-        return self._vcache[gid]
-
     def bbox(self, o):
+        parts = self.geos[o["gid"]]["parts"]
+        # modifiers etc. don't count for size/placement
+        solid = [p for p in parts if p.get("type", "normal_part") == "normal_part"] or parts
         m = o["m"]
-        xs, ys, zs = [], [], []
-        for x, y, z in self._verts(o["gid"]):
-            xs.append(x * m[0] + y * m[3] + z * m[6] + m[9])
-            ys.append(x * m[1] + y * m[4] + z * m[7] + m[10])
-            zs.append(x * m[2] + y * m[5] + z * m[8] + m[11])
-        return [min(xs), max(xs), min(ys), max(ys), min(zs), max(zs)]
+        key = (*map(mesh_key, solid), *m)
+        if key not in self._boxes:
+            if len(self._boxes) > 5000:
+                self._boxes.clear()
+            box = []
+            for j in range(3):
+                a, b, c, d = m[j], m[3 + j], m[6 + j], m[9 + j]
+                q = [x * a + y * b + z * c for p in solid for x, y, z in p["verts"]]
+                box += [min(q) + d, max(q) + d]
+            self._boxes[key] = box
+        return list(self._boxes[key])
+
+    @staticmethod
+    def _world(o):
+        """point of object o -> where it is on the plate (mm)"""
+        m = o["m"]
+        return lambda v: (
+            v[0] * m[0] + v[1] * m[3] + v[2] * m[6] + m[9],
+            v[0] * m[1] + v[1] * m[4] + v[2] * m[7] + m[10],
+            v[0] * m[2] + v[1] * m[5] + v[2] * m[8] + m[11],
+        )
 
     def translate(self, o, dx=0, dy=0, dz=0):
         o["m"][9] += dx
@@ -954,57 +974,70 @@ class Session:
         tx, ty = m[9] - cx, m[10] - cy
         m[9], m[10] = tx * c - ty * s + cx, tx * s + ty * c + cy
 
-    def rot_scale(self, o):
-        """Z angle (degrees) and mean scale factor — the uniform view used by painting/MCP; per-axis values: "
-        "decompose()"""
-        r, s = self.decompose(o)
-        return r[2], (s[0] * s[1] * s[2]) ** (1 / 3)
-
     @staticmethod
     def decompose(o):
-        """m[0:3]/m[3:6]/m[6:9] = images of the local X/Y/Z axes (rotation · per-axis scale, no shear) ->
-        ([rx, ry, rz] degrees with R = Rz·Ry·Rx, so turning about the bed's Z only changes rz; [sx, sy, sz] factors)"""
-        m = o["m"]
-        s = [math.hypot(*m[i : i + 3]) or 1 for i in (0, 3, 6)]
-        R = lambda r, c: m[3 * c + r] / s[c]  # rotation matrix entry, row r, column c
-        ry = math.asin(-max(-1.0, min(1.0, R(2, 0))))
-        if abs(R(2, 0)) < 0.9999999:
-            rx, rz = math.atan2(R(2, 1), R(2, 2)), math.atan2(R(1, 0), R(0, 0))
+        """m[0:3]/m[3:6]/m[6:9] = images of the local X/Y/Z axes (per-axis scale, then rotation) ->
+        ([rx, ry, rz] degrees with R = Rz·Ry·Rx, so turning about the bed's Z only changes rz; [sx, sy, sz] factors).
+        A mirrored object has a negative sx (as in three.js); of a skewed one the rotation is that of its X axis and
+        XY plane"""
+        X, Y, Z = (o["m"][i : i + 3] for i in (0, 3, 6))
+        dot = lambda a, b: sum(p * q for p, q in zip(a, b))
+        cross = lambda a, b: [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+        s = [math.hypot(*v) or 1 for v in (X, Y, Z)]
+        if dot(cross(X, Y), Z) < 0:
+            s[0] = -s[0]
+        x = [v / s[0] for v in X]
+        y = [q - dot(Y, x) * p for p, q in zip(x, Y)]
+        n = math.hypot(*y) or 1
+        y = [v / n for v in y]
+        z = cross(x, y)
+        ry = math.asin(-max(-1.0, min(1.0, x[2])))
+        if abs(x[2]) < 0.9999999:
+            rx, rz = math.atan2(y[2], z[2]), math.atan2(x[1], x[0])
         else:
-            rx, rz = 0.0, math.atan2(-R(0, 1), R(1, 1))  # gimbal lock: fold X into Z
+            rx, rz = 0.0, math.atan2(-y[0], y[1])  # gimbal lock: fold X into Z
         return [math.degrees(a) for a in (rx, ry, rz)], s
 
     @staticmethod
-    def compose(rot, s):
+    def compose(rot):
+        """[rx, ry, rz] degrees -> the images of the X, Y and Z axis"""
         a, b, c = (math.radians(v) for v in rot)
         ca, sa, cb, sb, cc, sc = math.cos(a), math.sin(a), math.cos(b), math.sin(b), math.cos(c), math.sin(c)
-        R = [
-            [cc * cb, cc * sb * sa - sc * ca, cc * sb * ca + sc * sa],
-            [sc * cb, sc * sb * sa + cc * ca, sc * sb * ca - cc * sa],
-            [-sb, cb * sa, cb * ca],
+        return [
+            [cc * cb, sc * cb, -sb],
+            [cc * sb * sa - sc * ca, sc * sb * sa + cc * ca, cb * sa],
+            [cc * sb * ca + sc * sa, sc * sb * ca - cc * sa, cb * ca],
         ]
-        return [R[r][c] * s[c] for c in range(3) for r in range(3)]
 
     def set_transform(self, o, x=None, y=None, rot=None, scale=None, z=None):
         """absolute placement: x/y = bbox centre, z = bottom height (None keeps it);
         rot = degrees about Z or [rx, ry, rz];
-        scale = uniform % or [sx, sy, sz] %; None inside a list keeps that axis. What isn't given stays exactly as is"""
+        scale = uniform % or [sx, sy, sz] % (negative = mirrored); None inside a list keeps that axis.
+        What isn't given stays exactly as is"""
         x, y, z = (None if v is None else float(v) for v in (x, y, z))
-        b = self.bbox(o)
+        b, m = self.bbox(o), o["m"]
         cx, cy, z0 = (b[0] + b[1]) / 2, (b[2] + b[3]) / 2, b[4]
-        r0, s0 = was = self.decompose(o)
-        if rot is not None:
-            r0 = (
-                [v if w is None else float(w) for v, w in zip(r0, rot)]
-                if isinstance(rot, (list, tuple))
-                else r0[:2] + [float(rot)]
-            )
+        r0, s0 = self.decompose(o)
+        # both change the matrix as it is instead of building a new one: a mirrored or skewed object stays that way
         if scale is not None:
-            sc = scale if isinstance(scale, (list, tuple)) else [scale] * 3
-            s0 = [v if w is None or float(w) <= 0 else float(w) / 100 for v, w in zip(s0, sc)]
-        if (r0, s0) != was:
-            o["m"][:9] = self.compose(r0, s0)
-            b = self.bbox(o)
+            one = not isinstance(scale, (list, tuple))
+            if one and float(scale) <= 0:
+                raise ValueError(f"the scale must be more than 0 %, not {scale}")
+            for i, w in enumerate([math.copysign(float(scale), v) for v in s0] if one else scale):
+                if w is not None:
+                    if not float(w):
+                        raise ValueError("the scale of an axis can't be 0 %")
+                    f = float(w) / 100 / s0[i]
+                    m[3 * i : 3 * i + 3] = [v * f for v in m[3 * i : 3 * i + 3]]
+        if rot is not None:
+            r1 = [v if w is None else float(w) for v, w in zip(r0, rot)] if isinstance(rot, (list, tuple)) else None
+            r1 = r1 or [*r0[:2], float(rot)]
+            if r1 != r0:  # turn back by r0, then by r1
+                A, B = self.compose(r0), self.compose(r1)
+                for i in (0, 3, 6):
+                    q = [sum(m[i + j] * a[j] for j in range(3)) for a in A]
+                    m[i : i + 3] = [sum(q[k] * B[k][j] for k in range(3)) for j in range(3)]
+        b = self.bbox(o)
         self.translate(
             o,
             (cx if x is None else x) - (b[0] + b[1]) / 2,
@@ -1028,7 +1061,6 @@ class Session:
             {"name": g["name"], "shape": None if new_shape else g.get("shape"), "parts": [dict(p) for p in g["parts"]]},
         )
         o["gid"] = gid
-        self._vcache.pop(gid, None)
         return self.geos[gid]
 
     def to_local(self, o, pts):
@@ -1050,175 +1082,178 @@ class Session:
             out.append(tuple(x * inv[0][j] + y * inv[1][j] + z * inv[2][j] for j in range(3)))
         return out
 
-    def _region_cls(self, o, r):
-        """paint_region selectors -> (classifier in object-local coords, per-triangle normal filter).
-        World boxes/spheres are
-        converted to local space (rotation about Z + uniform scale keep spheres spheres; boxes use their local bbox)."""
-        m = o["m"]
-        INF = 1e9
-        Wn = lambda n: (
-            n[0] * m[0] + n[1] * m[3] + n[2] * m[6],
-            n[0] * m[1] + n[1] * m[4] + n[2] * m[7],
-            n[0] * m[2] + n[1] * m[5] + n[2] * m[8],
-        )
-        k_ = self.rot_scale(o)[1] or 1
-
-        def local_box(lo, hi):
-            cs = [(x, y, z) for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])]
-            cs = [tuple(max(-INF, min(INF, c)) for c in p) for p in cs]
-            L = self.to_local(o, cs)
-            return paintree.box([min(p[j] for p in L) for j in range(3)], [max(p[j] for p in L) for j in range(3)])
-
-        cls = []
-        if any(f"{a}_{e}" in r for a in "xyz" for e in ("min", "max")):
-            cls.append(local_box([r.get(f"{a}_min", -INF) for a in "xyz"], [r.get(f"{a}_max", INF) for a in "xyz"]))
-        if r.get("sphere"):
-            c = self.to_local(o, [tuple(r["sphere"]["center"])])[0]
-            cls.append(paintree.sphere(c, float(r["sphere"]["radius"]) / k_))
-        if r.get("box"):
-            cls.append(local_box(r["box"]["min"], r["box"]["max"]))
-        if r.get("slab"):  # diagonal stripe: world mm between two parallel planes, d = dot(p, normal)
-            sl = r["slab"]
-            L0, L1 = self.to_local(o, [(0, 0, 0), tuple(sl["normal"])])
-            u = [L1[j] - L0[j] for j in range(3)]
-            ln = math.sqrt(sum(c * c for c in u)) or 1
-            u = [c / ln for c in u]
-            lo, hi = float(sl["d_min"]) / k_, float(sl["d_max"]) / k_
-            L0u = sum(L0[j] * u[j] for j in range(3))
-            sd = lambda p: sum(p[j] * u[j] for j in range(3)) - L0u
-
-            def slab_cl(v):
-                d = [sd(p) for p in v]
-                if all(lo <= x <= hi for x in d):
-                    return 1
-                return 0 if max(d) < lo or min(d) > hi else -1
-
-            cls.append(slab_cl)
-        if r.get("inside_part") is not None:
-            pv = self.geos[o["gid"]]["parts"][self.part_index(o, r["inside_part"])]["verts"]
-            cls.append(
-                paintree.box([min(v[j] for v in pv) for j in range(3)], [max(v[j] for v in pv) for j in range(3)])
-            )
-        classify = paintree.both(*cls) if cls else (lambda v: 1)
-        face = r.get("facing")
-        normal_ok = None
-        if face is not None:
-            lim = math.cos(math.radians(float(r.get("max_angle", 45))))
-            if isinstance(face, str):
-                face = {
-                    "up": (0, 0, 1),
-                    "down": (0, 0, -1),
-                    "side": "side",
-                    "+x": (1, 0, 0),
-                    "-x": (-1, 0, 0),
-                    "+y": (0, 1, 0),
-                    "-y": (0, -1, 0),
-                }[face]
-            if isinstance(face, (list, tuple)):
-                ln = math.sqrt(sum(c * c for c in face))
-                face = tuple(c / ln for c in face)
-
-            def normal_ok(v, face=face, lim=lim):
-                u = [v[1][j] - v[0][j] for j in range(3)]
-                w = [v[2][j] - v[0][j] for j in range(3)]
-                n = Wn((u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]))
-                ln = math.sqrt(sum(c * c for c in n)) or 1
-                n = [c / ln for c in n]
-                return (
-                    abs(n[2]) <= 1 - lim if face == "side" else n[0] * face[0] + n[1] * face[1] + n[2] * face[2] >= lim
-                )
-
-        return classify, normal_ok
+    FACING = {
+        "up": (0, 0, 1),
+        "down": (0, 0, -1),
+        "+x": (1, 0, 0),
+        "-x": (-1, 0, 0),
+        "+y": (0, 1, 0),
+        "-y": (0, -1, 0),
+    }
 
     def _region(self, o, r):
-        """triangle selector in world coordinates: z/x/y ranges, facing (up/down/side or [x,y,z]) within max_angle,
-        inside sphere {center, radius}, box {min, max}, or the bbox of another part of the same object (inside_part)."""
+        """paint_region selectors (world mm, all must match) -> region(part) for _tree_paint"""
+        W, INF = self._world(o), 1e9
+        num = lambda k, d: d if r.get(k) is None else float(r[k])
+        cls = [paintree.box([num(f"{a}_min", -INF) for a in "xyz"], [num(f"{a}_max", INF) for a in "xyz"])]
+        if r.get("sphere"):
+            cls.append(paintree.sphere(tuple(r["sphere"]["center"]), float(r["sphere"]["radius"])))
+        if r.get("box"):
+            cls.append(paintree.box(r["box"]["min"], r["box"]["max"]))
+        if r.get("slab"):  # diagonal stripe: world mm between two parallel planes, d = dot(p, normal)
+            sl = r["slab"]
+            ln = math.hypot(*sl["normal"]) or 1
+            cls.append(paintree.slab([c / ln for c in sl["normal"]], float(sl["d_min"]), float(sl["d_max"])))
+        if r.get("inside_part") is not None:  # its bounding box in the object, which may be turned: 3 pairs of planes
+            pv = self.geos[o["gid"]]["parts"][self.part_index(o, r["inside_part"])]["verts"]
+            o0, *axes = self.to_local(o, [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)])
+            for j in range(3):
+                lo, hi = min(v[j] for v in pv) - o0[j], max(v[j] for v in pv) - o0[j]
+                cls.append(paintree.slab([a[j] - o0[j] for a in axes], lo, hi))
+        classify = paintree.both(*cls)
+        face, ang = r.get("facing"), math.radians(num("max_angle", 45))
+        if isinstance(face, str) and face != "side":
+            if face not in self.FACING:
+                raise ValueError(f"facing must be side, {', '.join(self.FACING)} or [x, y, z], not '{face}'")
+            face = self.FACING[face]
+        if face and face != "side":
+            if not (ln := math.hypot(*face)):
+                raise ValueError("facing needs a direction, not [0, 0, 0]")
+            face = [c / ln for c in face]
         m = o["m"]
-        W = lambda v: (
-            v[0] * m[0] + v[1] * m[3] + v[2] * m[6] + m[9],
-            v[0] * m[1] + v[1] * m[4] + v[2] * m[7] + m[10],
-            v[0] * m[2] + v[1] * m[5] + v[2] * m[8] + m[11],
-        )
-        rng = {a: (r.get(f"{a}_min", -1e9), r.get(f"{a}_max", 1e9)) for a in "xyz"}
-        face = r.get("facing")
-        lim = math.cos(math.radians(float(r.get("max_angle", 45))))
-        if isinstance(face, str):
-            face = (
-                {
-                    "up": (0, 0, 1),
-                    "down": (0, 0, -1),
-                    "side": None,
-                    "+x": (1, 0, 0),
-                    "-x": (-1, 0, 0),
-                    "+y": (0, 1, 0),
-                    "-y": (0, -1, 0),
-                }[face]
-                if face != "side"
-                else "side"
-            )
-        if isinstance(face, (list, tuple)):
-            n = math.sqrt(sum(c * c for c in face))
-            face = tuple(c / n for c in face)
-        sph = r.get("sphere")
-        box = r.get("box")
-        inp = r.get("inside_part")
-        if inp is not None:
-            pv = [W(v) for v in self.geos[o["gid"]]["parts"][self.part_index(o, inp)]["verts"]]
-            box = {"min": [min(v[k] for v in pv) for k in range(3)], "max": [max(v[k] for v in pv) for k in range(3)]}
+        turned = (  # a mirrored object: its triangles run the other way round
+            m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6]) + m[2] * (m[3] * m[7] - m[4] * m[6])
+        ) < 0
 
-        def sel(p):
+        def faces(v):
+            a, b, c = v if not turned else (v[0], v[2], v[1])
+            u, w = [b[j] - a[j] for j in range(3)], [c[j] - a[j] for j in range(3)]
+            n = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]]
+            ln = math.hypot(*n) or 1
+            if face == "side":
+                return abs(n[2] / ln) <= math.sin(ang) + 1e-6
+            return sum(p * q for p, q in zip(n, face)) / ln >= math.cos(ang) - 1e-6
+
+        def region(p):
             V = [W(v) for v in p["verts"]]
-            out = []
             for t, (a, b, c) in enumerate(p["tris"]):
-                A, B, C = V[a], V[b], V[c]
-                ce = [(A[k] + B[k] + C[k]) / 3 for k in range(3)]
-                if not all(rng[ax][0] <= ce[k] <= rng[ax][1] for k, ax in enumerate("xyz")):
-                    continue
-                if sph and math.dist(ce, sph["center"]) > sph["radius"]:
-                    continue
-                if box and not all(box["min"][k] <= ce[k] <= box["max"][k] for k in range(3)):
-                    continue
-                if face is not None:
-                    u = [B[k] - A[k] for k in range(3)]
-                    w = [C[k] - A[k] for k in range(3)]
-                    nx, ny, nz = u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]
-                    ln = math.sqrt(nx * nx + ny * ny + nz * nz) or 1
-                    nx, ny, nz = nx / ln, ny / ln, nz / ln
-                    if face == "side":
-                        if abs(nz) > 1 - lim:
-                            continue
-                    elif nx * face[0] + ny * face[1] + nz * face[2] < lim:
-                        continue
-                out.append(t)
-            return out
+                v = (V[a], V[b], V[c])
+                if not face or faces(v):
+                    yield t, v, classify
 
-        return sel
+        return region
+
+    def _brush(self, o, strokes):
+        """brush strokes [{center: plate mm, radius}] -> region(part) for _tree_paint. From each centre the brush only
+        reaches the surface connected to the touched point, like Orca's TriangleSelector::select_patch: the other side
+        of a thin wall stays clean. ponytail: connected = sharing a corner, so it stops where a broken mesh has long
+        triangles beside short ones"""
+        W = self._world(o)
+        balls = [(tuple(float(c) for c in b["center"]), float(b["radius"])) for b in strokes]
+        # what lies beyond one side of a box around them (in the object's coordinates) is skipped without a closer look
+        ends = [[f(c[j] + k * r for c, r in balls) for j in range(3)] for f, k in ((min, -1), (max, 1))]
+        L = self.to_local(o, itertools.product(*zip(*ends)))
+        (x0, y0, z0), (x1, y1, z1) = ([f(p[j] for p in L) for j in range(3)] for f in (min, max))
+
+        def region(p):
+            V, reach = p["verts"], {}
+            side = [
+                (x < x0) | (x > x1) << 1 | (y < y0) << 2 | (y > y1) << 3 | (z < z0) << 4 | (z > z1) << 5
+                for x, y, z in V
+            ]
+            near = {
+                t: (W(V[a]), W(V[b]), W(V[c]))
+                for t, (a, b, c) in enumerate(p["tris"])
+                if not side[a] & side[b] & side[c]
+            }
+            for c, r in balls:
+                cl, todo, at = paintree.sphere(c, r), {}, {}
+                for t, v in near.items():
+                    if any(min(q[j] for q in v) > c[j] + r or max(q[j] for q in v) < c[j] - r for j in range(3)):
+                        continue
+                    d = math.dist(paintree.closest_point_on_triangle(c, *v), c)
+                    if d <= r:
+                        todo[t] = d
+                        for q in v:
+                            at.setdefault(tuple(round(x, 4) for x in q), []).append(t)
+                first = min(todo.values(), default=0) + 0.01
+                front = [t for t, d in todo.items() if d <= first]
+                while front:
+                    t = front.pop()
+                    if todo.pop(t, None) is None:
+                        continue
+                    reach.setdefault(t, []).append(cl)
+                    front += [n for q in near[t] for n in at[tuple(round(x, 4) for x in q)] if n in todo]
+            return [(t, near[t], paintree.either(*cls)) for t, cls in reach.items()]
+
+        return region
 
     # ---------- layout
     def _merge_into(self, o, so):
-        """so's solid parts (paint, filament and part settings kept, world position kept) become parts of o; so is
-        removed. -> number of parts moved"""
+        """so's volumes (paint, filament, own settings and world position kept) become parts of o; so is removed. An
+        object that acts as a modifier, negative volume... goes in as such a volume. -> what gets lost: settings Orca
+        only knows for whole objects"""
+        role = so.get("role")
+        if o.get("role") and o["role"] != role:
+            raise ValueError(f"{o['name']} acts as a {self._role_name(o['role'])}: make it a normal object first")
+        role = None if o.get("role") else role
+        W = self._world(so)
+        # a filament for one feature counts only when a part has it, so on an object it did nothing
+        own = {k: v for k, v in so["cfg"].items() if k in threemf.PART_SETTINGS and k not in NO_PROFILE}
         new = []
-        spc = self.pcfg(so)
-        for i, p in enumerate(self.geos[so["gid"]]["parts"]):
-            if p.get("type", "normal_part") != "normal_part":
+        for p, e, c in zip(self.geos[so["gid"]]["parts"], so["ext"], self.pcfg(so)):
+            solid = p.get("type", "normal_part") == "normal_part"
+            if role and not solid:  # has no effect there, see _merged
                 continue
-            W = [
-                tuple(
-                    v[0] * so["m"][j] + v[1] * so["m"][3 + j] + v[2] * so["m"][6 + j] + so["m"][9 + j] for j in range(3)
-                )
-                for v in p["verts"]
-            ]
-            new.append((dict(p, verts=self.to_local(o, W)), so["ext"][i] if i < len(so["ext"]) else 1, spc[i]))
+            q = dict(p, verts=self.to_local(o, map(W, p["verts"])), type=role if role else p.get("type", "normal_part"))
+            new.append((dict(q, paint=None) if role else q, int(e), own | c if solid else dict(c)))
         pc = self.pcfg(o)
         g = self.own_geo(o, new_shape=True)
         for p, e, c in new:
             g["parts"].append(p)
-            o["ext"].append(int(e))
-            pc.append(dict(c))
+            o["ext"].append(e)
+            pc.append(c)
         o["pcfg"] = pc
         self.st["objects"].remove(so)
-        return len(new)
+        old, now = self._settings(so), self._settings(o)
+        return [k for k in so["cfg"] if k not in threemf.PART_SETTINGS and str(old[k]) != str(now.get(k)) and not role]
+
+    @staticmethod
+    def _role_name(role):
+        return role.replace("_part", " volume" if role == "negative_part" else "").replace("_", " ")
+
+    def _lost(self, keys):
+        labels = ", ".join(threemf.SCHEMA[k]["label"] for k in keys)
+        return f"; its own {labels} no longer apply (only a whole object can have them)" if keys else ""
+
+    def _merge_floating(self, plates):
+        """An object above the bed that touches another one (a hat on a model) becomes part of it, so it prints with it
+        instead of in mid-air. One that touches nothing is refused. -> what was merged, as messages"""
+        out = []
+        while True:
+            objs = sorted(
+                (o for p in plates for o in self.on_plate(p) if not o.get("role")), key=lambda o: self.bbox(o)[4]
+            )
+            up = [(o, self.bbox(o)) for o in objs if self.bbox(o)[4] > 0.05]
+            touch = lambda a, b: all(a[i] <= b[i + 1] and b[i] <= a[i + 1] for i in (0, 2, 4))
+            hit = next(
+                (
+                    (o, g)
+                    for o, q in up
+                    for g in objs
+                    if g is not o and g["plate"] == o["plate"] and touch(q, self.bbox(g))
+                ),
+                None,
+            )
+            if not hit:
+                break
+            o, g = hit
+            text = f"{o['name']} ({self.bbox(o)[4]:.1f} mm above the bed) merged into {g['name']}"
+            out.append(text + self._lost(self._merge_into(g, o)))
+        if up:  # Orca refuses an empty first layer
+            names = ", ".join(f"{o['name']} ({q[4]:.1f} mm)" for o, q in up)
+            raise ValueError(f"Floating above the bed: {names} — use Drop onto the bed")
+        return out
 
     def nplates(self):
         return max([self.st.get("plates", 1)] + [o.get("plate", 1) for o in self.st["objects"]])
@@ -1228,11 +1263,11 @@ class Session:
 
     def drop_empty_plates(self):
         """renumber so plates without objects disappear (the last plate stays even if empty)"""
-        used = sorted({o.get("plate", 1) for o in self.st["objects"]})
+        used = sorted({o.get("plate", 1) for o in self.st["objects"]}) or [1]
         new = {p: i + 1 for i, p in enumerate(used)}
         for o in self.st["objects"]:
             o["plate"] = new[o.get("plate", 1)]
-        self.st["plates"] = max(len(used), 1)
+        self.st["plates"] = len(used)
         self._renumber_wipe(used)
 
     def _renumber_wipe(self, old_plates):
@@ -1242,6 +1277,8 @@ class Session:
         if pos:
             w["pos"] = [pos[p - 1] if p <= len(pos) else [w["x"], w["y"]] for p in old_plates]
             w["x"], w["y"] = w["pos"][0]
+        seen = w.get("seen") or []
+        w["seen"] = [seen[p - 1] if p <= len(seen) else None for p in old_plates]
 
     def gap(self):
         """space between objects that Arrange leaves (mm): a user setting, kept across projects and undo"""
@@ -1284,11 +1321,14 @@ class Session:
             free = cut(x, y, x + sx, y + sy)
         return place, left
 
-    def _pack(self, items):
+    def _pack(self, items, p, crew):
         """Lay (o, bbox) items out on one plate: the smallest roughly square block that holds them all, else as much
-        as the whole bed takes. The prime tower only blocks its own footprint at the back edge.
+        as the whole bed takes. The prime tower of plate p only blocks its own footprint at the back edge.
+        crew(objects) = these and what rides along with them.
         Returns (placed [(o, q, x, y)] in bed coordinates, tower (x, y) or None, leftover)"""
-        b, f, gap = self.st["bed"], self.st["wipe"]["fp"], self.gap()
+        b, gap = self.st["bed"], self.gap()
+        f = self.tower(p, crew([o for o, _ in items]))
+        tower, f = bool(f), f or [0, 0, 0, 0]
         tgap = max(gap, GAP)  # around the tower: its real footprint is only known after slicing
         bw, bh = b["x1"] - b["x0"], b["y1"] - b["y0"]
         sizes = [(q[1] - q[0], q[3] - q[2]) for _, q in items]
@@ -1296,7 +1336,6 @@ class Session:
         edge = min(max(gap, 3), GAP)  # margin to the bed edge, unless an object needs that space
         maxw, maxh = min(bw, max(bw - 2 * edge, widest)), min(bh, max(bh - 2 * edge, deepest))
         mx, my = (bw - maxw) / 2, (bh - maxh) / 2
-        tower = self.needs_tower([o for o, _ in items])
         m = 3.01  # fix_wipe wants 3 mm to the bed edge
         txs, ty = (b["x0"] + m - f[0], b["x1"] - m - f[1]), b["y1"] - m - f[3]  # back edge = away from the door
         block = None
@@ -1323,7 +1362,7 @@ class Session:
         if not place:  # bigger than the bed (or than what the tower leaves): alone on the plate, centred
             (o, q), *left = orders[1]
             place = [(o, q, (maxw - q[1] + q[0]) / 2, (maxh - q[3] + q[2]) / 2)]
-        tower = tower and self.needs_tower([o for o, *_ in place])
+        tower = tower and bool(self.tower(p, crew([o for o, *_ in place])))
         # centre the block; with a tower only as far as the tower still finds room at the back edge
         W, H = max(x + q[1] - q[0] for _, q, x, _ in place), max(y + q[3] - q[2] for _, q, _, y in place)
         dx, dy = (maxw - W) / 2, (maxh - H) / 2
@@ -1347,81 +1386,68 @@ class Session:
                 return put, (min(spots, key=lambda t: abs(t - mid)), ty), left
         return put, (txs[1], ty), left  # an oversized object leaves no room: fix_wipe has the last word
 
-    def arrange(self, commit=True, plate=None, all_plates=False):
-        """modifier-role objects ride along with the first object they overlap"""
-        mods = [o for o in self.st["objects"] if o.get("role")]
+    def _hosts(self, of=None):
+        """{id: (object, its bbox)}: which object a modifier-role object belongs to = the first one it overlaps. of:
+        only those that belong to this one"""
         hosts = {}
-        for mo in mods:
+        for mo in self.st["objects"]:
+            if not mo.get("role"):
+                continue
             q = self.bbox(mo)
-            for o in self.st["objects"]:
+            for o in self.on_plate(mo["plate"]):
                 b = self.bbox(o)
-                if (
-                    not o.get("role")
-                    and o.get("plate", 1) == mo.get("plate", 1)
-                    and q[0] < b[1]
-                    and q[1] > b[0]
-                    and q[2] < b[3]
-                    and q[3] > b[2]
-                ):
-                    hosts[mo["id"]] = (o, b)
+                if not o.get("role") and q[0] < b[1] and q[1] > b[0] and q[2] < b[3] and q[3] > b[2]:
+                    if of is None or of is o:
+                        hosts[mo["id"]] = (o, b)
                     break
-        self._arrange(commit=False, plate=plate, all_plates=all_plates)
-        for mo in mods:
+        return hosts
+
+    def _ride(self, hosts):
+        """the modifier-role objects go where the objects they belong to went"""
+        for mo in self.st["objects"]:
             if mo["id"] in hosts:
                 o, b = hosts[mo["id"]]
                 n = self.bbox(o)
                 self.translate(mo, n[0] - b[0], n[2] - b[2])
                 mo["plate"] = o.get("plate", 1)
-        if commit:
-            self._commit()
 
-    def _arrange(self, commit=True, plate=None, all_plates=False):
+    def arrange(self, plate=1, all_plates=False):
         """pack a plate's objects into a compact block around the bed centre, prime tower at the back edge (_pack).
         Objects that don't fit spill onto the next plate (new plates are added as needed). all_plates=True repacks
-        everything from plate 1. ponytail: bbox-only, no rotation/nesting"""
-        objs = [o for o in self.st["objects"] if not o.get("role")]  # modifier objects stay where the user put them
-        if not objs:
-            self.drop_empty_plates()
-            return
-        self.st["wipe"]["enabled"] = self.needs_tower()
-        if all_plates:
-            todo, p, spill_to = [o for o in objs], 1, None
-        else:
-            p = plate or 1
-            todo = [o for o in self.on_plate(p) if not o.get("role")]
-            if not todo:  # empty plate: nothing to pack, just tidy up
-                self.drop_empty_plates()
-                return
-            spill_to = self.nplates() + 1
-        items = [(o, self.bbox(o)) for o in todo]
+        everything from plate 1. Modifier-role objects ride along. ponytail: bbox-only, no rotation/nesting"""
+        todo = [o for o in (self.st["objects"] if all_plates else self.on_plate(plate)) if not o.get("role")]
+        if not todo:  # nothing to pack, just tidy up
+            return self.drop_empty_plates()
+        hosts, items = self._hosts(), [(o, self.bbox(o)) for o in todo]
+        riders = [(mo, hosts[mo["id"]][0]) for mo in self.st["objects"] if mo["id"] in hosts]
+        crew = lambda objs: [*objs, *(mo for mo, host in riders if any(host is o for o in objs))]
+        p, spill_to = (1, None) if all_plates else (plate, self.nplates() + 1)
         used = set()
         while items:
-            place, tower, items = self._pack(items)
+            place, tower, items = self._pack(items, p, crew)
             for o, q, x, y in place:
                 o["plate"] = p
                 self.translate(o, x - q[0], y - q[2])
-            if tower:  # only where the plate has 2+ filaments
+            if tower:
                 self._set_wipe_xy(p, *tower)
             used.add(p)
             p = (p + 1) if spill_to is None else spill_to
             spill_to = None if spill_to is None else spill_to + 1
+        self._ride(hosts)
         self.st["plates"] = max(used) if all_plates else max(self.nplates(), *used)
         self.drop_empty_plates()
-        self.fix_wipe()
-        if commit:
-            self._commit()
 
-    def place_free(self, o):
-        """move o to the free spot nearest the bed centre (other objects + wipe tower count as obstacles)"""
-        b, w, gap = self.st["bed"], self.st["wipe"], self.gap()
+    def place_free(self, o, near=None):
+        """move o to the free spot nearest the bed centre, or nearest `near` (x, y); other objects and the prime tower
+        are obstacles. No free spot: o stays where it is, and the return value says so"""
+        b, gap, p = self.st["bed"], self.gap(), o.get("plate", 1)
         q = self.bbox(o)
         sx, sy = q[1] - q[0], q[3] - q[2]
-        boxes = [self.bbox(x) for x in self.on_plate(o.get("plate", 1)) if x is not o]
-        if self.needs_tower(self.on_plate(o.get("plate", 1)) + [o]):
-            f = w["fp"]
-            wx, wy = self.wipe_xy(o.get("plate", 1))
+        boxes = [self.bbox(x) for x in self.on_plate(p) if x is not o]
+        if f := self.tower(p):
+            wx, wy = self.wipe_xy(p)
             boxes.append([wx + f[0], wx + f[1], wy + f[2], wy + f[3]])
-        cx, cy = (b["x0"] + b["x1"]) / 2, (b["y0"] + b["y1"]) / 2
+        cx, cy = near or ((b["x0"] + b["x1"]) / 2, (b["y0"] + b["y1"]) / 2)
         best, bd = None, float("inf")
         x = b["x0"] + 2
         while x + sx <= b["x1"] - 2:
@@ -1435,28 +1461,45 @@ class Session:
                         bd, best = d, (x, y)
                 y += 4
             x += 4
-        if best:
-            self.translate(o, best[0] - q[0], best[1] - q[2])
-        return bool(best)
+        if not best:
+            return f"no free space for {o['name']} on plate {p} — use Arrange"
+        self.translate(o, best[0] - q[0], best[1] - q[2])
+        return None
 
-    def overlaps(self):
+    def overlaps(self, plate=None):
         """pairs of objects whose footprints overlap (Orca then fails with 'G-code conflicts')"""
-        bs = [(o["name"], o.get("plate", 1), self.bbox(o)) for o in self.st["objects"]]
+        bs = [(o, self.bbox(o)) for o in self._printed(plate)]
         return [
-            (a, b)
-            for i, (a, pa, p) in enumerate(bs)
-            for b, pb, q in bs[i + 1 :]
-            if pa == pb and p[0] < q[1] and q[0] < p[1] and p[2] < q[3] and q[2] < p[3]
+            (a["name"], b["name"])
+            for i, (a, p) in enumerate(bs)
+            for b, q in bs[i + 1 :]
+            if a["plate"] == b["plate"] and p[0] < q[1] and q[0] < p[1] and p[2] < q[3] and q[2] < p[3]
         ]
 
-    def off_bed(self):
-        b = self.st["bed"]
-        out = []
-        for o in self.st["objects"]:
+    def _printed(self, plate=None):
+        """the objects (of one plate) that are printed themselves, not just modify others"""
+        return [o for o in self.st["objects"] if not o.get("role") and plate in (None, o.get("plate", 1))]
+
+    def unprintable(self, plate=None):
+        """[(object name, why)]: what sticks out of the print volume. Orca leaves an object that is outside altogether
+        out of the G-code without a word"""
+        b, e, out = self.st["bed"], 0.01, []
+        for o in self._printed(plate):
             q = self.bbox(o)
-            if q[0] < b["x0"] or q[1] > b["x1"] or q[2] < b["y0"] or q[3] > b["y1"]:
-                out.append(o["name"])
+            if q[0] < b["x0"] - e or q[1] > b["x1"] + e or q[2] < b["y0"] - e or q[3] > b["y1"] + e:
+                out.append((o["name"], "is outside the bed: move it or use Arrange"))
+            elif q[5] <= e:
+                out.append((o["name"], "is below the bed: use Drop onto the bed"))
+            elif q[5] > b["h"] + e:
+                out.append((o["name"], f"is too tall: it reaches {q[5]:.1f} mm, the printer {b['h']:.0f} mm"))
         return out
+
+    def off_bed(self):
+        return [name for name, _ in self.unprintable()]
+
+    def _settings(self, o=None):
+        """the settings Orca prints (object o) with: project < print settings < the object's own"""
+        return {**self.cfg, **self.st["overrides"], **(o["cfg"] if o else {})}
 
     def used_filaments(self, objs=None):
         """filament numbers (physical and mix) that the objects' parts and paint refer to"""
@@ -1469,11 +1512,91 @@ class Session:
                         used |= paintree.used_states(c)
         return used
 
-    def needs_tower(self, objs=None):
-        """a prime tower is only useful when the objects (default: all; or one plate's) use 2+ filaments
-        (parts, paint, or a mix = 2+ physical ones)"""
-        n, used = len(self.st["filaments"]), self.used_filaments(objs)
-        return len(used) > 1 or any(e > n for e in used)
+    def _inside(self, o, mods):
+        """which of the modifier-role objects `mods` act on o: those whose bbox it overlaps (all three axes)"""
+        b = self.bbox(o)
+        hit = lambda q: all(q[i] < b[i + 1] and q[i + 1] > b[i] for i in (0, 2, 4))
+        return [mo for mo in mods if mo.get("plate", 1) == o.get("plate", 1) and hit(self.bbox(mo))]
+
+    def printed_filaments(self, objs):
+        """the filaments (physical and mix) that Orca prints these objects with -> (all of them, those its CLI counts).
+        ponytail: a modifier or a support filament counts even when the model leaves it nothing to print"""
+        n, used, counted = len(self.st["filaments"]), set(), set()
+        mods = [o for o in objs if o.get("role") == "modifier_part"]
+        for o in objs:
+            if o.get("role"):
+                continue
+            vols = [*zip(self.geos[o["gid"]]["parts"], o["ext"], self.pcfg(o))]
+            for mo in self._inside(o, mods):
+                vols += [(dict(p, paint=None), e, mo["cfg"]) for p, e in zip(self.geos[mo["gid"]]["parts"], mo["ext"])]
+            for p, e, c in vols:
+                if p.get("type", "normal_part") not in ("normal_part", "modifier_part"):
+                    continue
+                states = set().union(*(paintree.leaf_states(x) if x else {0} for x in set(p.get("paint") or [None])))
+                counted |= states - {0}
+                if 0 in states:  # not painted all over
+                    counted.add(e or 1)
+                    # each feature can have a filament of its own. Orca reads that from the part: the filament we write
+                    # with every part beats the same setting of the object or the project
+                    used |= {
+                        int(c.get(f"{x}_filament") or 0) or e or 1 for x in ("wall", "sparse_infill", "solid_infill")
+                    }
+            v = self._settings(o)
+            if any(float(v.get(k) or 0) > 0 for k in ("enable_support", "raft_layers", "enforce_support_layers")):
+                sup = {int(v.get(k) or 0) for k in ("support_filament", "support_interface_filament")}
+                counted |= {i for i in sup if 0 < i <= n}
+        return used | counted, counted
+
+    def tower(self, p, objs=None):
+        """will Orca print a prime tower on plate p (with `objs` on it)? None, or where it ends up around its position:
+        [x0, x1, y0, y1], brim included: as measured in the plate's last G-code, or a guess on the safe side"""
+        v, n = self._settings(), len(self.st["filaments"])
+        objs = self.on_plate(p) if objs is None else objs
+        used, _ = self.printed_filaments(objs)
+        if str(v.get("enable_prime_tower", "1")) != "1" or (len(used) < 2 and max(used, default=0) <= n):
+            return None
+        rows = self.mix_rows()
+        mixes = [rows[e - n - 1] for e in used if n < e <= n + len(rows)]
+        phys = {e for e in used if e <= n}.union(*(r[0] for r in mixes))
+        num = lambda k, d, v=v: float(threemf.scalar(v.get(k)) or d)
+        # Real towers (2026-12): 365 mm² per filament change in a layer of 0.2 mm (thinner: more) at prime volume 45,
+        # 330 more per extra material; a gradient changes 2 times more. Rib walls make it square and add 9.6 mm
+        swaps = len(phys) - 1 + 2 * sum(len(r) > 2 for r in mixes)
+        lh = max(0.04, min((num("layer_height", 0.2, self._settings(o)) for o in objs), default=0.2))
+        kinds = {self.st["filaments"][e - 1]["type"] for e in phys if e <= n}
+        area = 400 * swaps * max(1, 0.2 / lh) * num("prime_volume", 45) / 45 + 330 * (len(kinds) - 1)
+        x, brim = max(5, num("prime_tower_width", 30)), max(0, num("prime_tower_brim_width", 5)) + 1
+        y = area / x
+        if v.get("wipe_tower_wall_type", "rib") == "rib":
+            x = y = math.sqrt(area) + 0.7 * num("wipe_tower_extra_rib_length", 8) + 5
+        guess = [round(a, 1) for a in (-brim, x + brim, -brim, y + brim)]
+        seen = ((self.st["wipe"].get("seen") or []) + [None] * p)[p - 1]  # [guess at that time, footprint]
+        return seen[1] if seen and seen[0] in (None, guess) else guess
+
+    def needs_tower(self, objs):
+        return self.tower(1, objs) is not None
+
+    def _measured(self, p, fp):
+        """remember the real footprint of plate p's tower, for as long as the guess for it stays the same"""
+        n = self.nplates()
+        seen = self.st["wipe"]["seen"] = [*(self.st["wipe"].get("seen") or []), *[None] * n][:n]
+        seen[p - 1] = None
+        if (guess := self.tower(p)) and fp:
+            seen[p - 1] = [guess, fp]
+
+    def tower_hit(self, p):
+        """Orca found toolpaths of plate p in each other's way -> the objects its prime tower stands on. None: the tower
+        may be bigger than we think. Count on that until a slice shows the real size, or Arrange would put it back"""
+        with self._edit():
+            f, (x, y) = self.tower(p), self.wipe_xy(p)
+            if not f:
+                return []
+            on = lambda q: q[0] < x + f[1] and x + f[0] < q[1] and q[2] < y + f[3] and y + f[2] < q[3]
+            names = [o["name"] for o in self._printed(p) if on(self.bbox(o))]
+            if not names:
+                self._measured(p, [f[0], round(f[1] * 1.2, 1), f[2], round(f[3] * 1.2, 1)])
+                self._commit(record=False)
+            return names
 
     def wipe_xy(self, p):
         """prime tower position on plate p (every plate has its own; plates not listed yet start at plate 1's spot)"""
@@ -1489,32 +1612,36 @@ class Session:
         pos[p - 1] = [x, y]
         w["x"], w["y"] = pos[0]  # x/y mirror plate 1
 
+    def _wipe_state(self):
+        """what the windows draw the towers from: need (does plate i+1 print one), fps (its footprint)"""
+        w, fps = self.st["wipe"], [self.tower(p) for p in range(1, self.nplates() + 1)]
+        w["need"] = [f is not None for f in fps]
+        w["enabled"] = any(w["need"])
+        w["fps"] = fps
+        w["fp"] = next((f for f in fps if f), w["fp"])
+
     def fix_wipe(self):
-        """tower on/off follows needs_tower(). Per plate: when it appears (or is in the way) it goes to the first free
-        corner, else the nearest free spot on a 5 mm grid - objects never move. No room: corner anyway.
-        Returns "" | "moved" | "conflict" (worst over the plates)."""
-        w = self.st["wipe"]
-        w["enabled"] = self.needs_tower()
-        w["need"] = [self.needs_tower(self.on_plate(p)) for p in range(1, self.nplates() + 1)]
-        if not w["enabled"] or not self.st["objects"]:
-            return ""
-        out = ""
-        for p in range(1, self.nplates() + 1):
-            r = self._fix_wipe_plate(p) if w["need"][p - 1] else ""
-            out = "conflict" if "conflict" in (out, r) else r or out
-        return out
+        """after an edit, per plate: a tower that appears (or is in the way) goes to the first free corner, else the
+        nearest free spot on a 5 mm grid - objects never move. No room: corner anyway.
+        Returns "" | "moved" | "conflict" (worst over the plates; a conflict is only reported when it is new)."""
+        self._wipe_state()
+        w, out = self.st["wipe"], []
+        was, w["stuck"] = w.get("stuck") or [], []
+        for p, need in enumerate(w["need"], 1):
+            r = self._fix_wipe_plate(p) if need else ""
+            if r == "conflict":
+                w["stuck"].append(p)
+            out.append("" if p in was and r == "conflict" else r)
+        return "conflict" if "conflict" in out else max(out)
 
     def _fix_wipe_plate(self, p):
         w, b = self.st["wipe"], self.st["bed"]
         known = p <= len(w.get("pos") or [])
         wx, wy = self.wipe_xy(p)
-        objs = self.on_plate(p)
-        if not objs:
-            if not known:
-                self._set_wipe_xy(p, wx, wy)
+        f, gap, m = self.tower(p), 4, 3  # m: bed margin; Orca shifts the real tower ~2 mm with its position
+        if not f:
             return ""
-        f, gap, m = w["fp"], 4, 3  # m: bed margin; Orca shifts the real tower ~2 mm with its position
-        boxes = [self.bbox(o) for o in objs]
+        boxes = [self.bbox(o) for o in self.on_plate(p)]
         free = lambda x, y: (
             (
                 x + f[0] >= b["x0"] + m
@@ -1568,6 +1695,7 @@ class Session:
         "add_primitive": "add primitive",
         "add_part": "add volume",
         "merge_object": "merge objects",
+        "merge_floating": "merge objects",
         "split": "split",
         "extract_part": "move part",
         "del_part": "remove volume",
@@ -1654,7 +1782,7 @@ class Session:
         """one edit = one undo step; when it raises, nothing at all has changed"""
         with self._edit():
             k = r["op"]
-            msg = None
+            msg, out = None, {}  # out = more fields for the reply
             self._check_lock(r)
             held = self._held(r)
             name = self.obj(r["id"])["name"] if r.get("id") else ""
@@ -1715,7 +1843,6 @@ class Session:
                 ng["shape"] = None
                 self._put_geo(gid, ng)
                 o["gid"] = gid
-                self._vcache.pop(gid, None)
                 o["ext"] = [p["extruder"] for p in no["parts"]]
                 o["pcfg"] = [
                     (old_pc[p["name"]].pop(0) if old_pc.get(p["name"]) else None) or c
@@ -1731,16 +1858,11 @@ class Session:
                 if r.get("use_file_transform"):
                     o["m"] = no["m"]
                 self.translate(o, dz=bottom - self.bbox(o)[4])
-                self.fix_wipe()
-                self._commit(True)
-                return {
-                    "ok": True,
-                    "rev": self.rev,
-                    "msg": f"{o['name']} checked in: {len(ng['parts'])} parts, "
-                    f"{sum(len(p['tris']) for p in ng['parts'])} triangles",
-                    "off_bed": self.off_bed(),
-                }
-            if k == "apply_profile":  # {kind: global|object, name, id?}
+                msg = (
+                    f"{o['name']} checked in: {len(ng['parts'])} parts, {sum(len(p['tris']) for p in ng['parts'])} "
+                    "triangles"
+                )
+            elif k == "apply_profile":  # {kind: global|object, name, id?}
                 kind, name = r.get("kind", "global"), r["name"]
                 mine = self.my_changes() if kind == "global" else {}
                 u = self._profiles()
@@ -1901,12 +2023,15 @@ class Session:
                     o["ext"][self.part_index(o, r["part"])] = e
             elif k == "move":  # raw matrix from a drag in the browser (+ plate when dropped on another one)
                 o = self.obj(r["id"])
+                hosts = self._hosts(o)
                 o["m"] = [float(v) for v in r["m"]]
                 if len(o["m"]) != 12:
                     raise ValueError("m must be 12 numbers")
                 if r.get("plate"):
-                    o["plate"] = self._plate(r["plate"], new=True)
-                    self.st["plates"] = max(self.nplates(), o["plate"])
+                    o["plate"], was = self._plate(r["plate"], new=True), o["plate"]
+                    if o["plate"] != was:
+                        self._ride(hosts)
+                    self.st["plates"] = self.nplates()
                 if r.get("drop"):
                     self.drop(o)  # lay on face: the face goes onto the bed
             elif k == "drop":  # back onto the bed after a Z lift / sink
@@ -1930,15 +2055,16 @@ class Session:
                     [self._filament(r.get("ext", 1))],
                     {},
                 )
-                o["plate"] = self._plate(r.get("plate") or 1)
-                b = self.st["bed"]
-                self.translate(o, r.get("x", (b["x0"] + b["x1"]) / 2), r.get("y", (b["y0"] + b["y1"]) / 2))
-                if r.get("x") is None:
-                    self.place_free(o)
-                msg = f"added {o['id']}"
-                self.fix_wipe()
-                self._commit(True)
-                return {"ok": True, "rev": self.rev, "msg": msg, "id": o["id"], "off_bed": self.off_bed()}
+                o["plate"] = self._plate(r.get("plate") or 1, new=True)
+                b, (x, y) = self.st["bed"], (r.get("x"), r.get("y"))
+                self.translate(
+                    o,
+                    (b["x0"] + b["x1"]) / 2 if x is None else float(x),
+                    (b["y0"] + b["y1"]) / 2 if y is None else float(y),
+                )
+                full = self.place_free(o) if x is None and y is None else None
+                msg = f"added {o['id']}" + (f"; {full}" if full else "")
+                out["id"] = o["id"]
             elif k == "add_part":  # modifier / negative volume / support blocker|enforcer / extra part inside an object
                 kinds = {
                     "part": "normal_part",
@@ -1973,13 +2099,8 @@ class Session:
                 o["ext"].append(self._filament(r["ext"]) if "ext" in r else o["ext"][0])
                 pc.append({})
                 o["pcfg"] = pc
-                self._commit(True)
-                return {
-                    "ok": True,
-                    "rev": self.rev,
-                    "part": len(g["parts"]) - 1,
-                    "msg": f"{label} added to {o['name']}",
-                }
+                out["part"] = len(g["parts"]) - 1
+                msg = f"{label} added to {o['name']}"
             elif k == "move_part":  # {id, part, x?, y?, z?} world centre of the volume (omitted axis stays)
                 o = self.obj(r["id"])
                 i = self.part_index(o, r["part"])
@@ -1997,10 +2118,8 @@ class Session:
                 w2 = [r.get(a, w[j]) if r.get(a) is not None else w[j] for j, a in enumerate("xyz")]
                 c2 = self.to_local(o, [tuple(w2)])[0]
                 p["verts"] = [(x + c2[0] - c[0], y + c2[1] - c[1], z + c2[2] - c[2]) for x, y, z in V]
-                self._vcache.pop(o["gid"], None)
                 o["pv"] = o.get("pv", 0) + 1
-                self._commit(True)
-                return {"ok": True, "rev": self.rev, "gid": o["gid"], "msg": f"{p['name']} moved"}
+                out["gid"], msg = o["gid"], f"{p['name']} moved"
             elif k == "xform_part":  # {id, part, d: 4x4 column-major} gizmo move/rotate/scale of a volume, plate coords
                 o = self.obj(r["id"])
                 i = self.part_index(o, r["part"])
@@ -2013,10 +2132,8 @@ class Session:
                     w = [x * m[j] + y * m[3 + j] + z * m[6 + j] + m[9 + j] for j in range(3)]
                     W.append(tuple(d[j] * w[0] + d[4 + j] * w[1] + d[8 + j] * w[2] + d[12 + j] for j in range(3)))
                 p["verts"] = self.to_local(o, W)
-                self._vcache.pop(o["gid"], None)
                 o["pv"] = o.get("pv", 0) + 1
-                self._commit(True)
-                return {"ok": True, "rev": self.rev, "gid": o["gid"], "msg": f"{p['name']} transformed"}
+                out["gid"], msg = o["gid"], f"{p['name']} transformed"
             elif (
                 k == "set_role"
             ):  # the whole object acts as a modifier/negative/blocker/enforcer for objects it overlaps (null = normal)
@@ -2029,9 +2146,7 @@ class Session:
                 else:
                     o.pop("role", None)
                 msg = f"{o['name']}: " + (
-                    "normal object"
-                    if not role
-                    else role.replace("_part", "").replace("_", " ") + " — applies to objects it overlaps"
+                    "normal object" if not role else self._role_name(role) + " — applies to objects it overlaps"
                 )
             elif k == "del_part":
                 o = self.obj(r["id"])
@@ -2047,8 +2162,7 @@ class Session:
                 o["ext"].pop(i)
                 pc.pop(i)
                 o["pcfg"] = pc
-                self._commit(True)
-                return {"ok": True, "rev": self.rev, "msg": "part removed"}
+                msg = "part removed"
             elif k == "set_part":  # per-part (modifier) settings / name / filament
                 o = self.obj(r["id"])
                 i = self.part_index(o, r["part"])
@@ -2074,30 +2188,19 @@ class Session:
                 if not any(p["paint"]):
                     p["paint"] = None
                 o["pv"] = o.get("pv", 0) + 1
-                self._commit(True)
-                return {"ok": True, "rev": self.rev, "pv": o["pv"], "gid": o["gid"]}
+                out.update(pv=o["pv"], gid=o["gid"])
             elif (
                 k == "paint_brush"
             ):  # adaptive brush: strokes = [{center: world xyz, radius: mm}]; triangles split only at the edge
                 o = self.obj(r["id"])
                 st = self._filament(r.get("filament", 0), none=True)
                 i = self.part_index(o, r["part"])
-                k_ = self.rot_scale(o)[1] or 1
-                balls = [(self.to_local(o, [tuple(b["center"])])[0], float(b["radius"]) / k_) for b in r["strokes"]]
-                detail = float(r.get("detail") or max(0.15, min(1.0, min(b[1] for b in balls) / 5))) / k_
-                cls = [paintree.sphere(c, rad) for c, rad in balls]
-                lo = [min(c[j] - rad for c, rad in balls) for j in range(3)]
-                hi = [max(c[j] + rad for c, rad in balls) for j in range(3)]
-
-                def union(v, cls=cls, lo=lo, hi=hi):
-                    if any(all(p[j] < lo[j] for p in v) or all(p[j] > hi[j] for p in v) for j in range(3)):
-                        return 0
-                    res = [f(v) for f in cls]
-                    return 1 if 1 in res else (-1 if -1 in res else 0)
-
-                n = self._tree_paint(o, [i], union, st, detail)
-                self._commit(True)
-                return {"ok": True, "rev": self.rev, "gid": o["gid"], "msg": f"{n} triangles touched"}
+                detail = float(r.get("detail") or max(0.15, min(1.0, min(b["radius"] for b in r["strokes"]) / 5)))
+                n, _ = self._tree_paint(o, [i], self._brush(o, r["strokes"]), st, detail)
+                out["gid"] = o["gid"]
+                msg = f"{n} triangles touched"
+                if not n:  # no undo step for nothing
+                    return {"ok": True, "rev": self.rev, "msg": msg, **out}
             elif k == "paint_region":  # rule-based painting (MCP): all given selectors must match (AND)
                 o = self.obj(r["id"])
                 g = self.geos[o["gid"]]
@@ -2105,19 +2208,16 @@ class Session:
                 solid = [i for i, p in enumerate(g["parts"]) if p.get("type", "normal_part") == "normal_part"]
                 parts = [self.part_index(o, r["part"])] if r.get("part") is not None else solid
                 # adaptive like Orca: geometry stays, border triangles get split trees down to `detail` mm (default 0.5)
-                detail = float(r.get("detail") or r.get("refine") or 0.5) / (self.rot_scale(o)[1] or 1)
-                cls, normal_ok = self._region_cls(o, r)
-                total = self._tree_paint(o, parts, cls, st, detail, normal_ok)
-                if not total:
+                detail = float(r.get("detail") or r.get("refine") or 0.5)
+                n, there = self._tree_paint(o, parts, self._region(o, r), st, detail)
+                if not there:
                     raise ValueError(
                         "no triangles match the region (check coordinates; get_scene gives object centre/size)"
                     )
-                self._commit(True)
-                return {
-                    "ok": True,
-                    "rev": self.rev,
-                    "msg": f"painted {total} triangles with filament {st}" + (" (erased)" if st == 0 else ""),
-                }
+                if not n:
+                    was = f"has filament {st} already" if st else "isn't painted"
+                    return {"ok": True, "rev": self.rev, "msg": f"nothing changed: the region {was}"}
+                msg = f"painted {n} triangles with filament {st}" + (" (erased)" if st == 0 else "")
             elif k == "subdivide":  # finer triangles for painting
                 o = self.obj(r["id"])
                 i = self.part_index(o, r["part"])
@@ -2125,43 +2225,46 @@ class Session:
                 p = g["parts"][i]
                 before = len(p["tris"])
                 passes = threemf.subdivide(p, float(r.get("max_edge", 1.5)), int(r.get("max_tris", 300000)))
-                self._vcache.pop(o["gid"], None)
-                self._commit(True)
-                return {
-                    "ok": True,
-                    "rev": self.rev,
-                    "msg": f"{before} → {len(p['tris'])} triangles"
-                    + ("" if passes else " (already fine enough or over budget)"),
-                }
+                msg = f"{before} → {len(p['tris'])} triangles" + (
+                    "" if passes else " (already fine enough or over budget)"
+                )
             elif k == "rotate":
                 self.rotate(self.obj(r["id"]), float(r["deg"]))
             elif k == "dup":
-                src = self.obj(r["id"])
-                for _ in range(int(r.get("count", 1))):
-                    o = self._new_obj(src["gid"], src["name"], src["m"], src["ext"], src["cfg"])
-                    o["pcfg"] = [dict(p) for p in self.pcfg(src)]
-                    o["plate"] = src.get("plate", 1)
-                    q = self.bbox(src)
-                    self.translate(o, q[1] - q[0] + self.gap())
+                src, n, full = self.obj(r["id"]), self._int(r.get("count") or 1, "count"), None
+                if not 1 <= n <= 100:
+                    raise ValueError(f"1 to 100 copies at a time, not {n}")
+                q = self.bbox(src)
+                for i in range(n):
+                    o = self._copy(src, src["gid"], src["name"], src["ext"], self.pcfg(src))
+                    if not r.get("arrange", True) and not full:  # beside the original, as near as there is room
+                        full = self.place_free(o, ((q[0] + q[1]) / 2, (q[2] + q[3]) / 2))
+                    if full:
+                        self.translate(o, (i + 1) * (q[1] - q[0] + self.gap()))
                 if r.get("arrange", True):
-                    self.arrange(commit=False, plate=src.get("plate", 1))
+                    self.arrange(src["plate"])
+                msg = full
             elif k == "del":
                 o = self.obj(r["id"])
                 self.st["objects"].remove(o)
-            elif (
-                k == "merge_object"
-            ):  # {id: target, src}: the src object's solid parts (paint kept) become parts of target
+            elif k == "merge_object":  # {id: target, src}: the src object's volumes (paint kept) become parts of target
                 o, so = self.obj(r["id"]), self.obj(r["src"])
                 if o is so:
                     raise ValueError("cannot merge an object into itself")
-                n = self._merge_into(o, so)
-                msg = f"{so['name']} merged into {o['name']} ({n} parts)"
+                role = so.get("role") if so.get("role") != o.get("role") else None
+                lost = self._merge_into(o, so)
+                msg = f"{so['name']} merged into {o['name']}" + (f" as a {self._role_name(role)}" if role else "")
+                msg += self._lost(lost)
+            elif k == "merge_floating":  # before slicing: {plates: [...]}
+                out["merged"] = self._merge_floating(r["plates"])
+                if not out["merged"]:
+                    return {"ok": True, "rev": self.rev, **out}
             elif k == "extract_part":  # {id, part, into?}: a solid part leaves its object -> own object (same
                 # place, dropped to the bed) or, with `into`, a part of that object
                 o = self.obj(r["id"])
                 i = self.part_index(o, r["part"])
                 parts = self.geos[o["gid"]]["parts"]
-                p = parts[i]
+                p, stood = parts[i], self.bbox(o)[4] <= 0.05
                 if p.get("type", "normal_part") != "normal_part":
                     raise ValueError("only solid parts can leave their object (modifiers: use Move volume)")
                 if sum(q.get("type", "normal_part") == "normal_part" for q in parts) < 2:
@@ -2175,18 +2278,22 @@ class Session:
                 o["pcfg"] = pc
                 gid = "s" + uuid.uuid4().hex[:10]
                 self._put_geo(gid, {"name": p["name"], "parts": [dict(p)]})
-                no = self._new_obj(gid, p["name"], o["m"], [e], o["cfg"])
-                no["pcfg"] = [dict(c)]
-                no["plate"] = o.get("plate", 1)
+                no = self._copy(o, gid, p["name"], [e], [c])
+                if stood and not o.get("role"):  # what stood on the part that left comes down
+                    self.drop(o)
                 if r.get("into"):
                     t = self.obj(r["into"])
                     if t is o:
                         raise ValueError("the part is already in that object")
-                    self._merge_into(t, no)
-                    msg = f"{p['name']} moved to {t['name']}"
+                    lost = self._merge_into(t, no)
+                    msg = f"{p['name']} moved to {t['name']}" + self._lost(lost)
                 else:
-                    self.drop(no)
+                    if not o.get("role"):
+                        self.drop(no)
                     msg = f"{p['name']} is now its own object"
+                    a, b = self.bbox(o), self.bbox(no)
+                    if all(a[j] < b[j + 1] and b[j] < a[j + 1] for j in (0, 2)):
+                        msg += f"; it overlaps {o['name']}: move it or use Arrange"
             elif k == "split":  # {id, to: objects|parts}: each solid part's disconnected shells -> own objects/parts
                 o = self.obj(r["id"])
                 pc = self.pcfg(o)
@@ -2205,30 +2312,43 @@ class Session:
                     o["ext"] = [e for _, e, _ in solid + other]
                     o["pcfg"] = [dict(c) for _, _, c in solid + other]
                     msg = f"{o['name']} split into {len(solid)} parts"
-                else:  # modifiers/negative volumes stay with the largest piece
+                else:  # a modifier, negative volume... goes to every piece it reaches, else to the largest
                     i0 = self.st["objects"].index(o)
                     self.st["objects"].remove(o)
+                    box = lambda p: [f(v[j] for v in p["verts"]) for j in range(3) for f in (min, max)]
+                    size = lambda q: (q[1] - q[0]) * (q[3] - q[2]) * (q[5] - q[4])
+                    boxes = [box(p) for p, _, _ in solid]
+                    largest = max(range(len(solid)), key=lambda n: size(boxes[n]))
+                    goes = []
+                    for p, _, _ in other:
+                        q = box(p)
+                        hit = [
+                            n
+                            for n, b in enumerate(boxes)
+                            if all(q[j] < b[j + 1] and b[j] < q[j + 1] for j in (0, 2, 4))
+                        ]
+                        goes.append(hit or [largest])
                     for n, (p, e, c) in enumerate(solid):
-                        rest = other if n == 0 else []
+                        mine = [(p, e, c)] + [x for x, to in zip(other, goes) if n in to]
                         gid = "s" + uuid.uuid4().hex[:10]
-                        self._put_geo(gid, {"name": p["name"], "parts": [p] + [q for q, _, _ in rest]})
-                        no = self._new_obj(gid, p["name"], o["m"], [e] + [x for _, x, _ in rest], o["cfg"])
-                        no["pcfg"] = [dict(c)] + [dict(x) for _, _, x in rest]
-                        no["plate"] = o.get("plate", 1)
+                        self._put_geo(gid, {"name": p["name"], "parts": [dict(q) for q, _, _ in mine]})
+                        no = self._copy(o, gid, p["name"], [x for _, x, _ in mine], [x for _, _, x in mine])
                         self.st["objects"].insert(i0 + n, self.st["objects"].pop())
-                        self.drop(no)
+                        if not o.get("role"):
+                            self.drop(no)
                     msg = f"{o['name']} split into {len(solid)} objects"
             elif k == "arrange":  # {plate?} one plate (spills to new plates) | {all: true} repack everything; {gap?} mm
                 if r.get("gap") is not None:
                     self.set_gap(r["gap"])
-                self.arrange(commit=False, plate=self._plate(r.get("plate") or 1), all_plates=bool(r.get("all")))
-                msg = f"arranged on {self.nplates()} plate(s)"
+                self.arrange(self._plate(r.get("plate") or 1), bool(r.get("all")))
+                msg = f"arranged on {self.nplates()} plate(s)" if self.st["objects"] else "nothing to arrange"
             elif k == "set_plate":  # move an object to another plate (plates+1 = new plate)
                 o = self.obj(r["id"])
-                p = self._plate(r["plate"], new=True)
-                o["plate"] = p
-                self.st["plates"] = max(self.nplates(), p)
-                self.place_free(o)
+                hosts = self._hosts(o)
+                o["plate"] = self._plate(r["plate"], new=True)
+                self.st["plates"] = self.nplates()
+                msg = self.place_free(o)
+                self._ride(hosts)
             elif k == "add_plate":
                 self.st["plates"] = self.nplates() + 1
                 msg = f"plate {self.st['plates']} added"
@@ -2282,7 +2402,8 @@ class Session:
                         "id": n + 1 + rows.index(rec),
                     }
                 self.st["mix"] = ";".join(filter(None, [self.st["mix"], encode_mix(*rec)]))
-                msg = f"mix = filament {n + len(self.mixes())}"
+                out["id"] = n + len(self.mixes())
+                msg = f"mix = filament {out['id']}"
             elif k == "mix_del":  # parts/paint on the removed mix fall back to its main component
                 n = len(self.st["filaments"])
                 rows = self.mix_rows()
@@ -2301,11 +2422,13 @@ class Session:
             if k != "set_wipe":
                 fw = self.fix_wipe()
                 if fw == "conflict":
-                    msg = "wipe tower doesn't fit — placed in the corner, it overlaps objects"
+                    msg = (f"{msg}; " if msg else "") + (
+                        "wipe tower doesn't fit — placed in the corner, it overlaps objects"
+                    )
                 elif fw and not msg:
                     msg = "wipe tower placed clear of objects"
             self._commit()
-            return {"ok": True, "rev": self.rev, "msg": msg, "off_bed": self.off_bed()}
+            return {"ok": True, "rev": self.rev, "msg": msg, "off_bed": self.off_bed(), **out}
 
     def fil_info(self):
         """filaments + their preset and main temperatures (from the project config)"""
@@ -2341,7 +2464,8 @@ class Session:
         objs = []
         for o in st["objects"]:
             q = self.bbox(o)
-            rot, k = self.rot_scale(o)
+            rot, scale = self.decompose(o)
+            axes = [round(v * 100, 1) for v in scale]
             objs.append(
                 {
                     "id": o["id"],
@@ -2359,8 +2483,8 @@ class Session:
                     ],
                     "center_xy": [round((q[0] + q[1]) / 2, 1), round((q[2] + q[3]) / 2, 1)],
                     "size_xyz": [round(q[1] - q[0], 1), round(q[3] - q[2], 1), round(q[5] - q[4], 1)],
-                    "rotation_deg": round(rot, 1),
-                    "scale_pct": round(k * 100, 1),
+                    "rotation_deg": round(rot[2], 1),
+                    "scale_pct": axes[0] if len(set(axes)) == 1 else axes,  # per axis; negative = mirrored
                     "overrides": o["cfg"],
                 }
             )
@@ -2386,6 +2510,8 @@ class Session:
                 "y": round(w["y"], 1),
                 "plates": [[round(v, 1) for v in self.wipe_xy(p)] for p in range(1, self.nplates() + 1)],
                 "footprint": [round(v, 1) for v in w["fp"]],
+                "needed": w["need"],  # per plate, like the two lists around it
+                "footprints": [f and [round(v, 1) for v in f] for f in w["fps"]],
             },
             "global_overrides": st["overrides"],
             "process": self.cfg.get("print_settings_id"),
@@ -2484,13 +2610,8 @@ class Session:
         pal = self.palette_colours()
         col = lambda i: pal[i - 1] if 1 <= i <= len(pal) else "#888888"
         out = []
-        for o in self.on_plate(plate) if plate else self.st["objects"]:
-            m = o["m"]
-            W = lambda v: (
-                v[0] * m[0] + v[1] * m[3] + v[2] * m[6] + m[9],
-                v[0] * m[1] + v[1] * m[4] + v[2] * m[7] + m[10],
-                v[0] * m[2] + v[1] * m[5] + v[2] * m[8] + m[11],
-            )
+        for o in self._printed(plate):
+            W = self._world(o)
             for p, e in zip(self.geos[o["gid"]]["parts"], o["ext"]):
                 if p.get("type", "normal_part") != "normal_part":
                     continue
@@ -2531,16 +2652,8 @@ class Session:
         for o in olist:
             if o.get("role"):
                 continue
-            b = self.bbox(o)
-            b_ = [*b]
-            extra = []
-            for mo in mods:
-                if mo.get("plate", 1) != o.get("plate", 1):
-                    continue
-                q = self.bbox(mo)
-                if q[0] < b_[1] and q[1] > b_[0] and q[2] < b_[3] and q[3] > b_[2] and q[4] < b_[5] and q[5] > b_[4]:
-                    extra.append(mo)
-                    used.add(mo["id"])
+            extra = self._inside(o, mods)
+            used |= {mo["id"] for mo in extra}
             bo = self._build_obj(o)
             if extra:
                 g = self.geos[o["gid"]]
@@ -2548,19 +2661,11 @@ class Session:
                 ext = list(o["ext"])
                 pc = list(self.pcfg(o))
                 for mo in extra:
-                    m = mo["m"]
                     mg = self.geos[mo["gid"]]
                     for p, e in zip(mg["parts"], mo["ext"]):
                         if p.get("type", "normal_part") != "normal_part":
                             continue
-                        W = [
-                            (
-                                x * m[0] + y * m[3] + z * m[6] + m[9],
-                                x * m[1] + y * m[4] + z * m[7] + m[10],
-                                x * m[2] + y * m[5] + z * m[8] + m[11],
-                            )
-                            for x, y, z in p["verts"]
-                        ]
+                        W = map(self._world(mo), p["verts"])
                         parts.append(dict(p, verts=self.to_local(o, W), type=mo["role"], name=mo["name"], paint=None))
                         ext.append(e)
                         pc.append({a: v for a, v in mo["cfg"].items() if a in threemf.OBJ_SETTINGS})
@@ -2621,22 +2726,26 @@ class Session:
         "plate-local (slicing)"""
         if plate is not None:
             geos, objs = self._merged(self.on_plate(plate))
-            w = self.st["wipe"]
             x, y = self.wipe_xy(plate)
-            # Orca's CLI counts a mix as one filament and then silently drops the prime tower
-            used, n = self.used_filaments(self.on_plate(plate)), len(self.st["filaments"])
-            lone_mix = len(used) == 1 and max(used) > n
+            tower = self.tower(plate)
+            self._sliced[plate] = (self.st.get("proj"), (x, y), tower)
+            # Orca's CLI silently drops the prime tower when it counts one filament: it takes a mix for one, and doesn't
+            # see that a part has its infill or walls printed with another one
+            ghost, (used, counted) = None, self.printed_filaments(self.on_plate(plate))
+            if tower and len(counted) == 1:
+                rows, n = self.mix_rows(), len(self.st["filaments"])
+                phys = {i for e in used for i in (rows[e - n - 1][0] if e > n else (e,))}
+                ghost = min(phys - counted)
             return threemf.build(
                 self.cfg,
                 geos,
                 objs,
-                {"x": x, "y": y} if self.needs_tower(self.on_plate(plate)) else None,
+                {"x": x, "y": y},  # also when no tower is expected: should Orca make one, it is where we think it is
                 self._mix_printable(),
                 self._ov(self.on_plate(plate)),
-                ghost_tool=self.mix_rows()[max(used) - n - 1][0][0] if lone_mix else None,
+                ghost_tool=ghost,
             )
         geos, objs = self._merged(self.st["objects"], rest=True)
-        w = self.st["wipe"]
         cfg = self.cfg
         if self.st.get("profile"):  # reopening shows the applied profile, not the base/imported one
             cfg = dict(cfg, print_settings_id=f"{self.st['profile']} @Snapmaker U1 (0.4 nozzle)")
@@ -2644,7 +2753,7 @@ class Session:
             cfg,
             geos,
             objs,
-            {"pos": [self.wipe_xy(p) for p in range(1, self.nplates() + 1)]} if w["enabled"] else None,
+            {"pos": [self.wipe_xy(p) for p in range(1, self.nplates() + 1)]},
             self.st["mix"],
             self._ov(self.st["objects"]),
             plates=self.nplates(),
@@ -2681,16 +2790,14 @@ class Session:
             (gcode.parent / "preview.json").write_text(json.dumps(meta))
             (gcode.parent / "preview.bin.gz").write_bytes(gzip.compress(b, 5))
         with self._edit():
-            if meta:
-                w = self.st["wipe"]
-                if meta.get("tower") and w["enabled"]:
-                    t, (wx, wy) = meta["tower"], self.wipe_xy(plate)
-                    w["fp"] = [t[0] - wx, t[1] - wx, t[2] - wy, t[3] - wy]
-                    b = self.st["bed"]
-                    if t[0] < b["x0"] or t[1] > b["x1"] or t[2] < b["y0"] or t[3] > b["y1"]:
-                        moved = self._fix_wipe_plate(plate) != ""
-                        if moved:
-                            self._commit(record=False)
+            proj, xy, guess = self._sliced.get(plate) or (self.st.get("proj"), self.wipe_xy(plate), self.tower(plate))
+            if meta and meta.get("tower") and proj == self.st.get("proj") and plate <= self.nplates():
+                t, b = meta["tower"], self.st["bed"]
+                if guess == self.tower(plate):  # else the plate changed meanwhile: measure the next one
+                    self._measured(plate, [t[0] - xy[0], t[1] - xy[0], t[2] - xy[1], t[3] - xy[1]])
+                if t[0] < b["x0"] or t[1] > b["x1"] or t[2] < b["y0"] or t[3] > b["y1"]:
+                    moved = self._fix_wipe_plate(plate) != "" or self.wipe_xy(plate) != xy
+                self._commit(record=False)
             if store:
                 self.st["result"] = res
                 self._commit(record=False)

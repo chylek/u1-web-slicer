@@ -20,6 +20,7 @@ ID = "1 0 0 0 1 0 0 0 1 0 0 0"
 SCHEMA = json.loads((Path(__file__).parent / "static/schema.json").read_text())["opts"]
 SETTINGS = set(SCHEMA)
 OBJ_SETTINGS = {k for k, o in SCHEMA.items() if o["obj"]}
+PART_SETTINGS = {k for k, o in SCHEMA.items() if o["part"]}  # Orca reads only these from a part
 FIL_SCHEMA = json.loads((Path(__file__).parent / "static/schema.json").read_text())["filament"]
 FILAMENTS = json.loads((Path(__file__).parent / "static/filaments.json").read_text())  # gen_filaments.py
 FLOW_KEYS = {k for v in FILAMENTS.values() for k, x in v.items() if len(x) > 1} | {"filament_flow_support"}

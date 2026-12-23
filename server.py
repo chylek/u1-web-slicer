@@ -257,17 +257,16 @@ def slice_plate(p):
             res["error"] = f"{why}{hint} ({res['error']})"
         if "conflict" in res["error"].lower():
             with S.lock:
-                ov = S.overlaps()
-            res["error"] = (
-                (
-                    f"Objects overlap: {', '.join(f'{a} + {b}' for a, b in ov)} — use Arrange. "
-                    if ov
-                    else "Toolpaths collide (often the wipe tower) — move the tower or use Arrange. "
-                )
-                + "("
-                + res["error"]
-                + ")"
+                ov = S.overlaps(p)
+                on = [] if ov else S.tower_hit(p)
+            why = (
+                f"Objects overlap: {', '.join(f'{a} + {b}' for a, b in ov)} — use Arrange"
+                if ov
+                else f"The prime tower stands on {', '.join(on)} — move the tower or use Arrange"
+                if on
+                else "Toolpaths collide (often the wipe tower) — move the tower or use Arrange"
             )
+            res["error"] = f"{why}. ({res['error']})"
     return res, g
 
 
@@ -409,31 +408,6 @@ def do_slice(only=None):
     return fut.result()
 
 
-def _merge_floating(plates):
-    """An object floating above the bed that overlaps another one (a hat placed on a model) is folded into it as
-    parts, so it prints with it instead of in mid-air. Returns the merge messages."""
-    out = []
-    while True:
-        with S.lock:
-            objs = [o for p in plates for o in S.on_plate(p)]
-            bb = {o["id"]: S.bbox(o) for o in objs}
-            hit = None
-            for f in sorted(objs, key=lambda o: bb[o["id"]][4]):
-                if bb[f["id"]][4] <= 0.05:
-                    continue
-                a = bb[f["id"]]
-                for g in sorted(objs, key=lambda o: bb[o["id"]][4]):
-                    b = bb[g["id"]]
-                    if g is not f and all(a[2 * i] <= b[2 * i + 1] and b[2 * i] <= a[2 * i + 1] for i in range(3)):
-                        hit = (g["id"], f["id"])
-                        break
-                if hit:
-                    break
-        if not hit:
-            return out
-        out.append(S.op({"op": "merge_object", "id": hit[0], "src": hit[1]})["msg"])
-
-
 def _do_slice(only=None):
     """slice the plates that need it; the result keeps one entry per plate + totals.
     Each plate is its own G-code: send and print them one after another."""
@@ -444,19 +418,13 @@ def _do_slice(only=None):
         raise ValueError("nothing to slice — the plates are empty")
     if foreign:  # e.g. a Bambu project: Orca would stop with -51 ("incorrect slicing parameters")
         conv = S.op({"op": "rebase_u1"})["msg"]
-    merged = _merge_floating(todo)
     with S.lock:
-        floating = [
-            (o["name"], S.bbox(o)[4]) for p in todo for o in S.on_plate(p) if S.bbox(o)[4] > 0.05
-        ]  # Orca refuses an empty first layer
+        bad = [f"{name} {why}" for p in todo for name, why in S.unprintable(p)]
+        if bad:
+            raise ValueError("; ".join(bad))
+        merged = S.op({"op": "merge_floating", "plates": todo})["merged"]
         done = fresh_plates()  # plate -> entry; the ones sliced before stay in the result
         proj, edits = S.st.get("proj"), S.edits
-    if floating:
-        raise ValueError(
-            "Floating above the bed: "
-            + ", ".join(f"{n} ({z:.1f} mm)" for n, z in floating)
-            + " — use Drop onto the bed"
-        )
     aborted = {"ok": False, "aborted": True, "error": "Slicing aborted"}
     todo = [p for p in todo if only or p not in done]
     for i, p in enumerate(todo):

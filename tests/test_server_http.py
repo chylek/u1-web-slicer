@@ -172,8 +172,8 @@ def test_new_project_during_a_slice_drops_it(srv):
 
 def test_abort_right_after_the_start_counts(srv, monkeypatch):
     srv.box()
-    real, busy, go = srv.mod._merge_floating, threading.Event(), threading.Event()
-    monkeypatch.setattr(srv.mod, "_merge_floating", lambda p: (busy.set(), go.wait(10), real(p))[2])  # a big model
+    real, busy, go = srv.S.unprintable, threading.Event(), threading.Event()
+    monkeypatch.setattr(srv.S, "unprintable", lambda p: (busy.set(), go.wait(10), real(p))[2])  # a big model
     done = srv.bg("/api/slice", {})
     busy.wait(10)
     srv.ok("/api/slice_abort", {})

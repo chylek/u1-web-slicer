@@ -6,6 +6,7 @@ A triangle's code is a bitstream of nibbles, stored as hex with the FIRST nibble
 Children of a split node follow depth-first in REVERSE child order. Child geometry = TriangleSelector::perform_split.
 Lets us paint finer than the mesh without changing it — exactly what Orca does."""
 
+import functools
 import math
 
 MAX_DEPTH = 10
@@ -129,19 +130,18 @@ def remap(code, f):
     return encode(m(decode(code)))
 
 
+@functools.lru_cache(maxsize=1 << 16)
+def leaf_states(code):
+    """the states of all leaves, 0 (unpainted) included"""
+    return frozenset(_states(decode(code)))
+
+
+def _states(nd):
+    return {s for c in nd["c"] for s in _states(c)} if "c" in nd else {nd["s"]}
+
+
 def used_states(code):
-    nd = decode(code)
-    out = set()
-
-    def walk(x):
-        if "c" in x:
-            for y in x["c"]:
-                walk(y)
-        elif x["s"]:
-            out.add(x["s"])
-
-    walk(nd)
-    return out
+    return leaf_states(code) - {0}
 
 
 def state_of(node):
@@ -201,12 +201,34 @@ def box(lo, hi):
     return cl
 
 
+def slab(normal, lo, hi):
+    """between two parallel planes: lo <= dot(p, normal) <= hi"""
+
+    def cl(v):
+        d = [p[0] * normal[0] + p[1] * normal[1] + p[2] * normal[2] for p in v]
+        if lo <= min(d) and max(d) <= hi:
+            return 1
+        return 0 if max(d) < lo or min(d) > hi else -1
+
+    return cl
+
+
 def both(*cls):
     """AND of classifiers"""
 
     def cl(v):
         r = [f(v) for f in cls]
         return 0 if 0 in r else (1 if all(x == 1 for x in r) else -1)
+
+    return cl
+
+
+def either(*cls):
+    """OR of classifiers"""
+
+    def cl(v):
+        r = [f(v) for f in cls]
+        return 1 if 1 in r else (-1 if -1 in r else 0)
 
     return cl
 

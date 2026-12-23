@@ -41,12 +41,13 @@ for m in re.finditer(
     elif group is not None and m[3] not in group["opts"]:
         group["opts"].append(m[3].split("#")[0])
 
-# per-object capable keys = PrintObjectConfig + PrintRegionConfig
+# per-object capable keys = PrintObjectConfig + PrintRegionConfig; Orca reads only the latter from a part
 objkeys = set()
 for cls in ("PrintObjectConfig", "PrintRegionConfig"):
     i = hpp.index("    " + cls + ",")
     blk = hpp[i : hpp.index("\n)", i)]
-    objkeys |= set(re.findall(r"\(\(ConfigOption\w+(?:<[^>]*>)?,\s*(\w+)\)\)", blk))
+    partkeys = set(re.findall(r"\(\(ConfigOption\w+(?:<[^>]*>)?,\s*(\w+)\)\)", blk))
+    objkeys |= partkeys
 
 
 # option definitions
@@ -136,6 +137,7 @@ for p in pages:
                 "max": d["max"],
                 "enum": e or None,
                 "obj": k in objkeys,
+                "part": k in partkeys,
                 "adv": d["mode"] != "Simple",
             }
         if keep:

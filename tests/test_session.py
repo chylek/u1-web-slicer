@@ -28,7 +28,7 @@ def test_transforms_and_scene_edits(new_session, project):
     assert abs((b0[1] - b0[0]) - (b1[3] - b1[2])) < 0.01
     s.op({"op": "set_object", "id": "Perch", "x": 100, "y": 100, "scale": 200})
     b2 = s.bbox(p)
-    assert abs((b2[0] + b2[1]) / 2 - 100) < 0.01 and abs(b2[4]) < 1e-6 and abs(s.rot_scale(p)[1] - 2) < 1e-6
+    assert abs((b2[0] + b2[1]) / 2 - 100) < 0.01 and abs(b2[4]) < 1e-6 and abs(s.decompose(p)[1][0] - 2) < 1e-6
     m = list(p["m"])
     m[0:9] = [1, 0, 0, 0, 0, 1, 0, -1, 0]  # 90 degrees about X, lifted: drop must put it back on the bed
     m[11] = 50
@@ -90,7 +90,7 @@ def test_undo_redo_and_checkout(new_session):
     assert s.geos[g1]["parts"][0]["paint"] is None and s.geos[g2]["parts"][0]["paint"][0] == "8"
     s.op({"op": "rotate", "id": "o1", "deg": 30})
     s.undo()
-    assert abs(s.rot_scale(s.obj("o1"))[0]) < 1e-6
+    assert abs(s.decompose(s.obj("o1"))[0][2]) < 1e-6
     s.undo()
     assert s.obj("o1")["gid"] == g1  # paint undone
     s.redo()
@@ -408,7 +408,6 @@ def test_move_part_to_its_own_centre_is_a_noop(new_session):
     p["verts"] = (
         list(p["verts"]) + [(p["verts"][0][0], p["verts"][0][1], p["verts"][0][2])] * 20
     )  # lopsided vertex mean
-    s._vcache.pop(s.obj(a)["gid"], None)
     before = s.bbox(s.obj(a))
     verts = s.geos[s.obj(a)["gid"]]["parts"][r["part"]]["verts"]
     m = s.obj(a)["m"]
