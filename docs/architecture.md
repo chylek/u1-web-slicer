@@ -37,6 +37,11 @@ description: Modules, state and persistence, operations and the HTTP API of U1 W
 - `checkout/`: single-object 3MF exports locked for external editing (MCP `checkout_object`).
 
 Slicing jobs live in `U1WEB_DATA/<job id>/` (`in.3mf`, `plate_1.gcode`, `result.json`, preview, thumbnail).
+After each slice only the 50 newest and those of the current result are kept. Folders without the marker file
+`.u1web-job` (made by versions before 0.6) are never deleted: remove them by hand if you need the space.
+
+One slice runs at a time. A second `POST /api/slice` of the same kind waits for the running one and returns its result
+(`joined`); plates that still have fresh G-code are not sliced again; opening another project aborts the slice.
 
 ## Operations
 
@@ -45,6 +50,9 @@ re-checks the prime tower, records an undo snapshot with a readable label and br
 SSE listener. Objects checked out by an agent reject ops without the checkout token.
 
 ## HTTP API (summary)
+
+Every request gets a JSON reply; a failure is a 4xx/5xx with `{"error": "<readable>"}` (502 = the printer). A POST whose
+`Origin` names another host than `Host` is refused (403), so a reverse proxy has to pass the original `Host` on.
 
 | Method and path | Purpose |
 |---|---|

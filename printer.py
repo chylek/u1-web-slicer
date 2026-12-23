@@ -1,6 +1,7 @@
 """Snapmaker U1 over Moonraker (LAN, no API key): status, loaded filaments (RFID), G-code upload / start, camera.
-Host: env U1_HOST (config.py); every call raises OSError while it is unset."""
+Host: env U1_HOST (config.py). Every failed call raises PrinterError with a text for the user."""
 
+import http.client
 import json
 import os
 import urllib.error
@@ -14,11 +15,34 @@ HOST = config.PRINTER_HOST
 BUSY = ("printing", "paused")
 
 
-def _get(path, timeout=5):
+class PrinterError(OSError):
+    code = None  # HTTP status when the printer answered, but with an error
+
+
+def _http(path, timeout=5, **req):
+    """bytes of the reply"""
     if not HOST:
-        raise OSError("U1_HOST is not set (printer address, e.g. 192.168.1.10:7125)")
-    with urllib.request.urlopen(f"http://{HOST}{path}", timeout=timeout) as r:
-        return json.loads(r.read())["result"]
+        raise PrinterError("U1_HOST is not set (printer address, e.g. 192.168.1.10:7125)")
+    try:
+        with urllib.request.urlopen(urllib.request.Request(f"http://{HOST}{path}", **req), timeout=timeout) as r:
+            return r.read()
+    except urllib.error.HTTPError as e:
+        try:  # Moonraker says why
+            why = json.loads(e.read())["error"]["message"]
+        except (OSError, ValueError, LookupError, TypeError):
+            why = f"HTTP {e.code} {e.reason}"
+        err = PrinterError(f"the printer answered: {why}")
+        err.code = e.code
+        raise err from e
+    except (OSError, http.client.HTTPException) as e:
+        raise PrinterError(f"printer unreachable ({HOST}): {e}") from e
+
+
+def _get(path, timeout=5):
+    try:
+        return json.loads(_http(path, timeout))["result"]
+    except (ValueError, LookupError, TypeError) as e:
+        raise PrinterError(f"the printer ({HOST}) sent an unexpected reply") from e
 
 
 def status():
@@ -26,14 +50,14 @@ def status():
         "/printer/objects/query?print_stats&virtual_sdcard&print_task_config&extruder&extruder1&extruder2&extruder3&heater_bed&temperature_sensor%20cavity"
     )["status"]
     ps, ptc = q.get("print_stats", {}), q.get("print_task_config", {})
-    n = len(ptc.get("filament_type", []))
+    n, rgba = len(ptc.get("filament_type") or []), ptc.get("filament_color_rgba") or []
     fil = [
         {
             "filament": i + 1,
             "type": ptc["filament_type"][i],
             "sub_type": (ptc.get("filament_sub_type") or [""] * n)[i],
             "vendor": (ptc.get("filament_vendor") or [""] * n)[i],
-            "colour": "#" + ptc["filament_color_rgba"][i][:6].upper(),
+            "colour": "#" + (rgba[i] if i < len(rgba) and rgba[i] else "FFFFFF")[:6].upper(),
             "loaded": (ptc.get("filament_exist") or [True] * n)[i],
         }
         for i in range(n)
@@ -42,7 +66,7 @@ def status():
     temps = {
         k: round(q[k]["temperature"])
         for k in ("extruder", "extruder1", "extruder2", "extruder3", "heater_bed")
-        if k in q and "temperature" in q[k]
+        if (q.get(k) or {}).get("temperature") is not None
     }
     cav = (q.get("temperature_sensor cavity") or {}).get("temperature")
     if cav is not None:
@@ -86,7 +110,7 @@ def exists(name):
     try:
         _get("/server/files/metadata?filename=" + urllib.parse.quote(name))
         return True
-    except urllib.error.HTTPError as e:
+    except PrinterError as e:
         if e.code == 404:
             return False
         raise
@@ -109,14 +133,8 @@ def upload(path, name, start=False):
         + open(path, "rb").read()
         + f"\r\n--{b}--\r\n".encode()
     )
-    req = urllib.request.Request(
-        f"http://{HOST}/server/files/upload",
-        data=body,
-        method="POST",
-        headers={"Content-Type": f"multipart/form-data; boundary={b}"},
-    )
-    with urllib.request.urlopen(req, timeout=300) as r:
-        res = json.loads(r.read())
+    head = {"Content-Type": f"multipart/form-data; boundary={b}"}
+    res = json.loads(_http("/server/files/upload", 300, data=body, method="POST", headers=head))
     return {
         "ok": True,
         "file": res.get("item", {}).get("path", name),
@@ -172,8 +190,7 @@ def camera_wake():
 
 
 def camera_frame():
-    with urllib.request.urlopen(f"http://{HOST}/server/files/camera/monitor.jpg", timeout=5) as r:
-        return r.read()
+    return _http("/server/files/camera/monitor.jpg")
 
 
 if __name__ == "__main__":  # self-check of the ETA blend

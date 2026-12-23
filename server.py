@@ -4,26 +4,36 @@
 authenticating reverse proxy. Run: python3 server.py -> http://<host>:3060. mcp_server.py talks to the same API."""
 
 import json
+import os
 import queue
 import re
+import shutil
+import signal
 import subprocess
 import sys
 import threading
 import time
+import traceback
 import uuid
+from concurrent.futures import Future
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 import config
 import printer
 import session as sessmod
+import threemf
 
 HERE = config.ROOT
 ART = config.MODELS.resolve()
 JOBS = config.DATA
-ABORT = threading.Event()  # set by /api/slice_abort; the running CLI process is killed
-PROC = []  # the running Orca process (at most one: SLICE lock)
+ABORT = threading.Event()  # set by stop_slice(); cleared when a slice starts
+RUN = {}  # the running slice: {only, fut}. ponytail: one slice at a time (4 cores)
+PROC = []  # its Orca process: [(Popen, job)], empty between plates
+LIMIT = 900  # s: one plate may take this long
+MARK = ".u1web-job"  # file in every job folder made since pruning exists; folders without it are never deleted
+KEEP_JOBS = 50
 PROGRESS = {"stage": "", "plate": 0, "of": 0, "t0": 0}  # live slice stage for /api/slice_progress
 STAGES = [
     ("Slicing volumes", "Slicing layers"),
@@ -36,7 +46,6 @@ STAGES = [
     ("path conflicts", "Collision check"),
     ("Exporting G-code", "Writing G-code"),
 ]  # substrings of Orca's --debug 3 log
-SLICE = threading.Lock()  # ponytail: one slice at a time (4 cores)
 for d in (JOBS, JOBS / ".home", JOBS / ".dd", ART):
     d.mkdir(parents=True, exist_ok=True)
 S = sessmod.Session(JOBS, ART)
@@ -83,17 +92,74 @@ def fmt_secs(s):
     return " ".join(f"{v}{u}" for v, u in ((d, "d"), (h, "h"), (m, "m"), (s, "s")) if v) or "0s"
 
 
-def kill_cli(po):
-    """stop a slice: killing `docker exec` alone leaves Orca running inside the container (it kept the CPU busy and
-    held up the next slice), so kill the CLI there too (only `--slice` runs, never the container's GUI)"""
-    po.kill()
+def kill_orca(job="[0-9a-f]{12}"):
+    """stop the CLI inside the container: one job, or any job of this data folder (never the container's GUI)"""
     if config.ORCA_CONTAINER:
-        subprocess.run(
-            ["docker", "exec", config.ORCA_CONTAINER, "pkill", "-f", "snapmaker-orca.*--slice"],
-            capture_output=True,
-            timeout=20,
-            check=False,
-        )
+        pat = f"snapmaker-orca.*--slice.*{config.in_container(JOBS)}/{job}/in.3mf"
+        try:
+            subprocess.run(
+                ["docker", "exec", config.ORCA_CONTAINER, "pkill", "-f", pat],
+                capture_output=True,
+                timeout=20,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as e:
+            print("could not stop Orca in the container:", e, file=sys.stderr)
+
+
+def kill_cli(po, job):
+    """stop one CLI run: killing `docker exec` alone leaves Orca running inside the container (it kept the CPU busy
+    and held up the next slice)"""
+    po.kill()
+    kill_orca(job)
+
+
+def stop_slice():
+    ABORT.set()
+    for po, job in list(PROC):
+        kill_cli(po, job)
+
+
+def orca_reason(lines):
+    """the line of Orca's log that says what is wrong"""
+    lines = [ln.strip() for ln in lines]
+    for i, ln in enumerate(lines):
+        if ln.startswith("Param values in 3mf/config error"):  # then one line per setting: "key: 150% not in range ..."
+            bad = []
+            for x in lines[i + 1 :]:
+                key, sep, why = x.partition(": ")
+                if not sep or key not in threemf.SETTINGS:
+                    break
+                bad.append(f"{threemf.SCHEMA[key]['label']} ({key}): {why}")
+            if bad:
+                return "; ".join(bad)
+        if "got error when validate: " in ln:
+            return ln.split("got error when validate: ", 1)[1]
+    log = [ln for ln in lines if "error" in ln.lower()]
+    return log[-1][-200:] if log else ""
+
+
+def job_file(x, name="plate_1.gcode"):
+    return JOBS / str(x.get("job")) / name
+
+
+def mtime(p):
+    """0 when it is gone (or a dangling link)"""
+    try:
+        return p.stat().st_mtime
+    except OSError:
+        return 0
+
+
+def prune_jobs():
+    """delete old job folders, except the newest KEEP_JOBS and those of the current result"""
+    with S.lock:
+        res = S.st.get("result") or {}
+        keep = {x.get("job") for x in [res, *(res.get("plates") or [])]}
+    marks = [m for m in JOBS.glob(f"*/{MARK}") if re.fullmatch(r"[0-9a-f]{12}", m.parent.name)]
+    for m in sorted(marks, key=mtime, reverse=True)[KEEP_JOBS:]:
+        if m.parent.name not in keep:
+            shutil.rmtree(m.parent, ignore_errors=True)
 
 
 def slice_plate(p):
@@ -101,6 +167,7 @@ def slice_plate(p):
     job = uuid.uuid4().hex[:12]
     d = JOBS / job
     d.mkdir()
+    (d / MARK).touch()
     with S.lock:
         (d / "in.3mf").write_bytes(S.build(plate=p))
         n = S.nplates()
@@ -120,27 +187,39 @@ def slice_plate(p):
             cj(d / "in.3mf"),
         ]
     )
-    with SLICE:
-        t = time.time()
-        PROGRESS["t0"] = t
-        po = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
-        PROC[:] = [po]
-        if ABORT.is_set():
-            po.kill()
-        threading.Timer(900, kill_cli, [po]).start()
-        lines = []
-        for ln in po.stdout:
-            lines.append(ln)
-            for k, v in STAGES:
-                if k in ln:
-                    PROGRESS["stage"] = v
-        po.wait()
-        PROC.clear()
-        pr = subprocess.CompletedProcess(cmd, po.returncode, "".join(lines), "")
-    res = {"plate": p, "seconds": round(time.time() - t, 1), "job": job}
-    rj, g = d / "result.json", d / "plate_1.gcode"
+    res, g, rj = {"plate": p, "seconds": 0, "job": job}, d / "plate_1.gcode", d / "result.json"
     if ABORT.is_set():
         return dict(res, ok=False, error="aborted"), g
+    t = time.time()
+    PROGRESS["t0"] = t
+    po = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    PROC[:] = [(po, job)]
+    if ABORT.is_set():
+        kill_cli(po, job)
+    late = threading.Event()
+
+    def expire():
+        if po.poll() is None:
+            late.set()
+            kill_cli(po, job)
+
+    timer = threading.Timer(LIMIT, expire)
+    timer.daemon = True
+    timer.start()
+    lines = []
+    for ln in po.stdout:
+        lines.append(ln)
+        for k, v in STAGES:
+            if k in ln:
+                PROGRESS["stage"] = v
+    po.wait()
+    timer.cancel()
+    PROC.clear()
+    res["seconds"] = round(time.time() - t, 1)
+    if ABORT.is_set():
+        return dict(res, ok=False, error="aborted"), g
+    if late.is_set():
+        return dict(res, ok=False, error=f"stopped: the plate took longer than {LIMIT // 60} minutes to slice"), g
     err = json.loads(rj.read_text()).get("error_string", "") if rj.exists() else ""
     err = "" if err.strip(". ") == "Success" else err
     if g.exists() and not err:
@@ -161,8 +240,8 @@ def slice_plate(p):
         if warn:
             res["warning"] = warn[0]  # e.g. Orca's support-necessity check ("... has floating cantilever ...")
     else:
-        log = [ln for ln in pr.stdout.splitlines() + pr.stderr.splitlines() if "error" in ln.lower()]
-        res.update(ok=False, error=(err or "slicing failed").strip() + (" | " + log[-1][-200:] if log else ""))
+        log = orca_reason(lines)
+        res.update(ok=False, error=(err or "slicing failed").strip() + (" | " + log if log else ""))
         try:  # Orca's real reason sits in result.json's per-plate warning_message, not in error_string
             why = [x.get("warning_message") for x in json.loads(rj.read_text()).get("sliced_plates", [])]
         except (OSError, ValueError):
@@ -210,7 +289,7 @@ def unzip_models(data, name):
     infos = [i for i in z.infolist() if not i.is_dir()]
     if len(infos) > 2000 or sum(i.file_size for i in infos) > 1 << 30:
         raise ValueError(f"{name} is too big (max 2000 files / 1 GB unpacked)")
-    stem = re.sub(r"[^\w.() -]+", "_", Path(name).stem).strip(" .") or "upload"
+    stem = re.sub(r"[^\w.() -]+", "_", Path(name).stem)[:80].strip(" .") or "upload"
     dest = UPLOADS / stem
     k = 1
     while dest.exists():
@@ -227,10 +306,18 @@ def unzip_models(data, name):
         if Path(parts[-1]).suffix.lower() not in MODEL_EXT:
             ignored.append((i.filename, "unsupported type (only STL and 3MF)"))
             continue
-        fn = re.sub(r"[^\w.() -]+", "_", "_".join(parts)).strip(" .")  # flat: a/b.stl -> a_b.stl
+        try:
+            data = z.read(i)
+        except Exception:
+            ignored.append((i.filename, "could not be unpacked (damaged or password-protected)"))
+            continue
+        fn = re.sub(r"[^\w.() -]+", "_", "_".join(parts))[-80:].strip(" .")  # flat: a/b.stl -> a_b.stl
         dest.mkdir(parents=True, exist_ok=True)
-        p = dest / fn
-        p.write_bytes(z.read(i))
+        p, k = dest / fn, 1
+        while p.exists():  # a#.stl and a+.stl both become a_.stl
+            k += 1
+            p = dest / f"{Path(fn).stem}-{k}{Path(fn).suffix}"
+        p.write_bytes(data)
         saved.append(p)
     return saved, ignored
 
@@ -246,8 +333,10 @@ def add_files(files, name, plate):
                 folder = str(saved[0].parent.relative_to(ART))
             todo += [(p.read_bytes(), p.name) for p in saved]
             paths.update({p.name: p for p in saved})
-        else:
+        elif Path(n).suffix.lower() in MODEL_EXT:
             todo.append((d, n))
+        else:
+            raise ValueError(f"{n}: only STL, 3MF and ZIP files can be added")
     if not todo:
         return {
             "ok": False,
@@ -256,9 +345,9 @@ def add_files(files, name, plate):
         }
     try:
         ids = S.add(None, name, plate, files=todo)
-    except ValueError:
-        for p in paths.values():
-            p.unlink(missing_ok=True)
+    except Exception:
+        for p in {p.parent for p in paths.values()}:  # the folders just unpacked
+            shutil.rmtree(p, ignore_errors=True)
         raise
     for n, _ in S.add_skipped:  # unreadable -> don't keep it in uploads/
         if n in paths:
@@ -274,18 +363,50 @@ def add_files(files, name, plate):
     }
 
 
+def printable():
+    """plates with something to print (not just modifier objects)"""
+    return [p for p in range(1, S.nplates() + 1) if any(not o.get("role") for o in S.on_plate(p))]
+
+
+def fresh_plates():
+    """{plate: entry} of the stored result that still belong to the plates as they are now (every edit marks the
+    result stale) and have their G-code on disk"""
+    res = S.st.get("result") or {}
+    if res.get("stale"):
+        return {}
+    return {x["plate"]: x for x in res.get("plates") or [] if x.get("ok") and job_file(x).is_file()}
+
+
 def do_slice(only=None):
-    if S.slicing:
-        return {"ok": False, "error": "already slicing"}
-    with S.lock:  # every edit/undo marks the result stale: an unchanged plate gets the finished slice back. Android
-        res = S.st.get("result")  # Chrome re-sends the slice POST when the app comes back from the background
-    if only is None and res and res.get("ok") and not res.get("stale") and not res.get("partial"):
-        return dict(res, reused=True)
-    S.set_slicing(True)
+    """Slice every plate that has no fresh G-code, or just plate `only`. Nothing changed: the finished slice comes back.
+    A second request while the same slice runs waits for it: Android Chrome re-sends the slice POST when the app comes
+    back from the background"""
+    with S.lock:  # check and start in one step
+        run = dict(RUN)
+        if not run:
+            if only is not None and only not in printable():
+                raise ValueError(f"plate {only} " + ("is empty" if 1 <= only <= S.nplates() else "does not exist"))
+            if only is None and fresh_plates() and not set(printable()) - set(fresh_plates()):
+                return dict(S.st["result"], reused=True)
+            ABORT.clear()
+            RUN.update(only=only, fut=Future())
+            S.set_slicing(True)
+    if run:
+        if run["only"] != only:
+            raise ValueError("another slice is running: wait until it is done, or abort it")
+        return dict(run["fut"].result(), joined=True)
+    fut = RUN["fut"]
     try:
-        return _do_slice(only)
+        fut.set_result(_do_slice(only))
+    except Exception as e:
+        fut.set_exception(e)
     finally:
-        S.set_slicing(False)
+        PROGRESS["stage"] = ""  # idle: the UI ignores an empty stage
+        with S.lock:
+            RUN.clear()
+            S.set_slicing(False)
+        prune_jobs()
+    return fut.result()
 
 
 def _merge_floating(plates):
@@ -314,14 +435,13 @@ def _merge_floating(plates):
 
 
 def _do_slice(only=None):
-    """slice every plate that has objects (or just `only`); the result keeps one entry per plate + totals.
+    """slice the plates that need it; the result keeps one entry per plate + totals.
     Each plate is its own G-code: send and print them one after another."""
     with S.lock:
-        todo = [p for p in range(1, S.nplates() + 1) if S.on_plate(p)] if only is None else [only]
-    if not todo:
-        return {"ok": False, "error": "nothing to slice — the plates are empty"}
-    with S.lock:
+        todo = printable() if only is None else [only]
         foreign = S.cfg.get("printer_model") != "Snapmaker U1"
+    if not todo:
+        raise ValueError("nothing to slice — the plates are empty")
     if foreign:  # e.g. a Bambu project: Orca would stop with -51 ("incorrect slicing parameters")
         conv = S.op({"op": "rebase_u1"})["msg"]
     merged = _merge_floating(todo)
@@ -329,31 +449,28 @@ def _do_slice(only=None):
         floating = [
             (o["name"], S.bbox(o)[4]) for p in todo for o in S.on_plate(p) if S.bbox(o)[4] > 0.05
         ]  # Orca refuses an empty first layer
+        done = fresh_plates()  # plate -> entry; the ones sliced before stay in the result
+        proj, edits = S.st.get("proj"), S.edits
     if floating:
-        return {
-            "ok": False,
-            "error": "Floating above the bed: "
+        raise ValueError(
+            "Floating above the bed: "
             + ", ".join(f"{n} ({z:.1f} mm)" for n, z in floating)
-            + " — use Drop onto the bed",
-        }
-    plates = []
-    rev0 = S.rev
-    ABORT.clear()
+            + " — use Drop onto the bed"
+        )
+    aborted = {"ok": False, "aborted": True, "error": "Slicing aborted"}
+    todo = [p for p in todo if only or p not in done]
     for i, p in enumerate(todo):
-        if ABORT.is_set():
-            break
         PROGRESS.update(stage="Starting", plate=i + 1, of=len(todo), t0=time.time())
         res, g = slice_plate(p)
         if res.get("ok") and S.after_slice(res, g, store=False, plate=p):  # preview data + real tower footprint
-            rev0 = S.rev  # the tower's brim stuck out of the bed: it was moved inside (not a user edit), slice again
+            # the tower's brim stuck out of the bed: it was moved inside (not a user edit), slice again
             res, g = slice_plate(p)
             if res.get("ok") and S.after_slice(res, g, store=False, plate=p):
                 res.update(ok=False, error="The prime tower still sticks out of the bed: move it inward, slice again")
-        plates.append(res)
-    if ABORT.is_set():
-        PROGRESS["stage"] = ""
-        ABORT.clear()
-        return {"ok": False, "aborted": True, "error": "Slicing aborted"}
+        done[p] = res
+        if ABORT.is_set() or S.st.get("proj") != proj:
+            return aborted
+    plates = [done[p] for p in sorted(done)]
     ok = [x for x in plates if x.get("ok")]
     first = ok[0] if ok else plates[0]
     total = {
@@ -382,15 +499,55 @@ def _do_slice(only=None):
     ]
     if warns:
         total["warning"] = " · ".join(warns)
-    PROGRESS["stage"] = ""  # idle: the UI ignores an empty stage
-    if S.rev != rev0:
-        total["stale"] = True  # edited while slicing: the fresh result is already old
-    S.after_slice(total, None)
+    with S.lock:  # an edit that waits for the lock marks the stored result itself
+        if S.st.get("proj") != proj:
+            return aborted
+        if S.edits != edits:
+            total["stale"] = True  # edited while slicing: the fresh result is already old
+        S.after_slice(total, None)
     return total
+
+
+def replace_project(load):
+    """open/new: a slice of the project that was open before is of no use any more"""
+    with S.lock:
+        load()
+        slicing = S.slicing
+    if slicing:
+        stop_slice()
 
 
 class H(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+
+    def _reply(self, handler):
+        """run a request handler; whatever goes wrong in it, the client gets {"error": ...} as JSON"""
+        try:
+            handler()
+        except ConnectionError:
+            pass  # the client is gone
+        except printer.PrinterError as e:
+            self._json({"error": str(e)}, 502)
+        except (KeyError, ValueError, FileNotFoundError) as e:
+            msg = str(e.args[0]) if isinstance(e, KeyError) and e.args else str(e)  # str(KeyError) adds quotes
+            if isinstance(e, KeyError) and " " not in msg:
+                msg = f"missing or unknown: {msg}"
+            if isinstance(e, FileNotFoundError) and e.filename:
+                msg = f"file not found: {Path(e.filename).name}"
+            self._json({"error": msg}, 400)
+        except Exception as e:
+            traceback.print_exc()
+            self._json({"error": f"internal error ({type(e).__name__}: {e})"}, 500)
+
+    def do_GET(self):
+        self._reply(self._get)
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        origin, host = self.headers.get("Origin"), urlparse("//" + self.headers.get("Host", "")).hostname
+        if origin and urlparse(origin).hostname != host:  # some other web page is using the user's browser
+            return self._json({"error": f"refused: the request comes from another site ({origin})"}, 403)
+        self._reply(lambda: self._post(body))
 
     def _send(self, code, body, ctype, extra=()):
         self.send_response(code)
@@ -404,6 +561,12 @@ class H(BaseHTTPRequestHandler):
     def _json(self, o, code=200):
         self._send(code, json.dumps(o).encode(), "application/json")
 
+    def _locked(self, fn):
+        """reply with fn(), made under the session lock; sent after it, a slow phone must not hold up the edits"""
+        with S.lock:
+            b = json.dumps(fn()).encode()
+        self._send(200, b, "application/json")
+
     def _file(self, p, ctype=None, name=None):
         if not p.is_file():
             return self._json({"error": "not found"}, 404)
@@ -415,11 +578,14 @@ class H(BaseHTTPRequestHandler):
             ".webmanifest": "application/manifest+json",
             ".png": "image/png",
         }.get(p.suffix, "application/octet-stream")
+        plain = re.sub(r"[^\w.() -]", "_", name or "", flags=re.ASCII)  # headers are latin-1; this is for old browsers
         self._send(
             200,
             p.read_bytes(),
             ct,
-            [("Content-Disposition", f'attachment; filename="{name}"')] if name else [("Cache-Control", "no-cache")],
+            [("Content-Disposition", f"attachment; filename=\"{plain}\"; filename*=UTF-8''{quote(name, safe='')}")]
+            if name
+            else [("Cache-Control", "no-cache")],
         )
 
     def _art(self, rel, exts):
@@ -428,203 +594,195 @@ class H(BaseHTTPRequestHandler):
             raise ValueError("path must be a file under the models folder with extension " + "/".join(exts))
         return p
 
-    def do_GET(self):
+    def _get(self):
         u = urlparse(self.path)
         q = parse_qs(u.query)
-        try:
-            if u.path == "/api/slice_progress":
-                return self._json(dict(PROGRESS, elapsed=round(time.time() - PROGRESS["t0"], 1)))
-            if u.path == "/api/printer":
-                try:
-                    return self._json(printer.status())
-                except OSError as e:
-                    return self._json({"error": f"printer unreachable ({printer.HOST or 'no U1_HOST'}): {e}"}, 502)
-            if u.path == "/api/printer/camera.jpg":  # stock camera needs a keepalive; wake at most every 8 s
-                try:
-                    if time.time() - printer._last_wake > 8:
-                        printer._last_wake = time.time()
-                        printer.camera_wake()
-                    return self._send(200, printer.camera_frame(), "image/jpeg", [("Cache-Control", "no-store")])
-                except (OSError, RuntimeError) as e:
-                    return self._json({"error": str(e)}, 502)
-            if u.path == "/api/colours/plan":  # model colours -> printer (or current) palette, ranked options
-                src = q.get("source", ["printer"])[0]
-                phys = (
-                    [f["colour"] for f in printer.status()["filaments"]]
-                    if src == "printer"
-                    else [f["colour"] for f in S.st["filaments"]]
-                )
-                with S.lock:
-                    return self._json({"physical": phys, "targets": S.colour_plan(phys)})
-            if u.path == "/api/colours/used":  # filament ids used by one object (parts + paint)
-                with S.lock:
-                    return self._json(sorted(S.used_ids([S.obj(q["id"][0])])))
-            if u.path == "/api/colours/palette":  # quick-add mixable colours from the current filaments
-                import colormix
+        if u.path == "/api/slice_progress":
+            return self._json(dict(PROGRESS, elapsed=round(time.time() - PROGRESS["t0"], 1)))
+        if u.path == "/api/printer":
+            return self._json(printer.status())
+        if u.path == "/api/printer/camera.jpg":  # stock camera needs a keepalive; wake at most every 8 s
+            try:
+                if time.time() - printer._last_wake > 8:
+                    printer.camera_wake()
+                    printer._last_wake = time.time()  # only now: without a wake-up the picture is an old one
+                return self._send(200, printer.camera_frame(), "image/jpeg", [("Cache-Control", "no-store")])
+            except (OSError, RuntimeError) as e:
+                return self._json({"error": str(e)}, 502)
+        if u.path == "/api/colours/plan":  # model colours -> printer (or current) palette, ranked options
+            src = q.get("source", ["printer"])[0]
+            phys = (
+                [f["colour"] for f in printer.status()["filaments"]]
+                if src == "printer"
+                else [f["colour"] for f in S.st["filaments"]]
+            )
+            return self._locked(lambda: {"physical": phys, "targets": S.colour_plan(phys)})
+        if u.path == "/api/colours/used":  # filament ids used by one object (parts + paint)
+            return self._locked(lambda: sorted(S.used_ids([S.obj(q["id"][0])])))
+        if u.path == "/api/colours/palette":  # quick-add mixable colours from the current filaments
+            import colormix
 
-                return self._json(colormix.palette([f["colour"] for f in S.st["filaments"]]))
-            if u.path == "/api/profiles":
-                with S.lock:
-                    return self._json(S.profiles())
-            if u.path == "/api/filaments":  # built-in + user filament presets {name: {key: [values]}}
-                u_ = set(S.fil_presets()) - set(sessmod.FILAMENTS)
-                return self._json({n: dict(v, user=n in u_) for n, v in S.fil_presets().items()})
-            if u.path == "/api/summary":
-                with S.lock:
-                    return self._json(S.summary())
-            if u.path == "/api/state":
-                return self._json(S.state())
-            if u.path.startswith("/api/paint/"):
-                with S.lock:
-                    return self._json(S.paint(u.path.rsplit("/", 1)[1]))
-            if u.path == "/api/history":
-                with S.lock:
-                    return self._json(S.history(int(q.get("n", ["30"])[0])))
-            if u.path.startswith("/api/geo/"):
-                have = set(filter(None, q.get("have", [""])[0].split(",")))
-                return self._json(S.geo(u.path.rsplit("/", 1)[1], have))
-            if u.path == "/api/events":
-                return self._events()
-            if u.path == "/api/files":
-                fs = sorted(
-                    [p for p in [*ART.glob("*/*"), *UPLOADS.glob("*/*")] if p.suffix.lower() in MODEL_EXT],
-                    key=lambda p: -p.stat().st_mtime,
-                )
-                return self._json([str(p.relative_to(ART)) for p in fs])
-            m = re.fullmatch(r"/job/([0-9a-f]{12})/preview\.(json|bin)", u.path)
-            if m:
-                d = JOBS / m[1]
-                if m[2] == "json":
-                    return self._file(d / "preview.json")
-                return self._send(
-                    200, (d / "preview.bin.gz").read_bytes(), "application/octet-stream", [("Content-Encoding", "gzip")]
-                )
-            m = re.fullmatch(r"/job/([0-9a-f]{12})/thumb\.png", u.path)
-            if m:
-                return self._file(JOBS / m[1] / "thumb.png", "image/png")
-            m = re.fullmatch(r"/job/([0-9a-f]{12})/plate_1\.gcode", u.path)
-            if m:
-                return self._file(
-                    JOBS / m[1] / "plate_1.gcode", "text/plain", f"{(JOBS / m[1] / 'name.txt').read_text()}.gcode"
-                )
-            s = (HERE / "static" / (u.path.lstrip("/") or "index.html")).resolve()
-            if HERE / "static" not in s.parents:
-                return self._json({"error": "not found"}, 404)
-            self._file(s)
-        except (KeyError, ValueError, FileNotFoundError) as e:
-            self._json({"error": str(e)}, 400)
+            return self._json(colormix.palette([f["colour"] for f in S.st["filaments"]]))
+        if u.path == "/api/profiles":
+            return self._locked(S.profiles)
+        if u.path == "/api/filaments":  # built-in + user filament presets {name: {key: [values]}}
+            u_ = set(S.fil_presets()) - set(sessmod.FILAMENTS)
+            return self._json({n: dict(v, user=n in u_) for n, v in S.fil_presets().items()})
+        if u.path == "/api/summary":
+            return self._locked(S.summary)
+        if u.path == "/api/state":
+            return self._locked(S.state)
+        if u.path.startswith("/api/paint/"):
+            return self._locked(lambda: S.paint(u.path.rsplit("/", 1)[1]))
+        if u.path == "/api/history":
+            return self._locked(lambda: S.history(int(q.get("n", ["30"])[0])))
+        if u.path.startswith("/api/geo/"):
+            have = set(filter(None, q.get("have", [""])[0].split(",")))
+            return self._json(S.geo(u.path.rsplit("/", 1)[1], have))
+        if u.path == "/api/events":
+            return self._events()
+        if u.path == "/api/files":
+            fs = [
+                p
+                for p in [*ART.glob("*/*"), *UPLOADS.glob("*/*")]
+                if p.suffix.lower() in MODEL_EXT and p.is_file()  # not a dangling link
+            ]
+            return self._json([str(p.relative_to(ART)) for p in sorted(fs, key=mtime, reverse=True)])
+        m = re.match(r"/job/([0-9a-f]{12})/", u.path)
+        if m and not (JOBS / m[1]).is_dir():
+            return self._json({"error": "this slice is no longer on the server: slice again"}, 404)
+        m = re.fullmatch(r"/job/([0-9a-f]{12})/preview\.(json|bin)", u.path)
+        if m:
+            d = JOBS / m[1]
+            if m[2] == "json":
+                return self._file(d / "preview.json")
+            return self._send(
+                200, (d / "preview.bin.gz").read_bytes(), "application/octet-stream", [("Content-Encoding", "gzip")]
+            )
+        m = re.fullmatch(r"/job/([0-9a-f]{12})/thumb\.png", u.path)
+        if m:
+            return self._file(JOBS / m[1] / "thumb.png", "image/png")
+        m = re.fullmatch(r"/job/([0-9a-f]{12})/plate_1\.gcode", u.path)
+        if m:
+            return self._file(
+                JOBS / m[1] / "plate_1.gcode", "text/plain", f"{(JOBS / m[1] / 'name.txt').read_text()}.gcode"
+            )
+        s = (HERE / "static" / (u.path.lstrip("/") or "index.html")).resolve()
+        if HERE / "static" not in s.parents:
+            return self._json({"error": "not found"}, 404)
+        self._file(s)
 
     def _events(self):
         q_ = queue.Queue()
-        S.listeners.append(q_.put)
+        with S.lock:  # the first state and everything after it, in order
+            st = json.dumps(S.state())
+            S.listeners.append(q_.put)
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-cache")
         self.end_headers()
         try:
-            self.wfile.write(f"event: state\ndata: {json.dumps(S.state())}\n\n".encode())
-            self.wfile.flush()
             while True:
+                self.wfile.write(f"event: state\ndata: {st}\n\n".encode() if st else b": ping\n\n")
+                self.wfile.flush()
                 try:
                     st = q_.get(timeout=15)
-                    self.wfile.write(f"event: state\ndata: {json.dumps(st)}\n\n".encode())
                 except queue.Empty:
-                    self.wfile.write(b": ping\n\n")
-                self.wfile.flush()
-        except (BrokenPipeError, ConnectionResetError):
-            pass
+                    st = None
         finally:
-            if q_.put in S.listeners:
-                S.listeners.remove(q_.put)
+            S.listeners.remove(q_.put)
 
-    def do_POST(self):
-        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+    def _post(self, body):
         u = urlparse(self.path)
         q = parse_qs(u.query)
-        try:
-            if u.path == "/api/upload":  # binary 3MF -> replaces the session
-                S.open(body, q.get("name", ["upload.3mf"])[0])
-                return self._json({"ok": True})
-            if u.path == "/api/add":  # binary STL/3MF -> added to the session
-                n = q.get("name", ["part.stl"])[0]
-                return self._json(add_files([(body, n)], n, q.get("plate", [1])[0]))
-            r = json.loads(body or b"{}")
-            if u.path == "/api/open":
-                p = self._art(r["path"], (".3mf",))
-                S.open(p.read_bytes(), p.name)
-                return self._json({"ok": True})
-            if u.path == "/api/add_path":
-                p = Path(r["path"]) if Path(r["path"]).is_absolute() else self._art(r["path"], (".3mf", ".stl", ".zip"))
-                res = add_files([(p.read_bytes(), p.name)], p.name, r.get("plate"))
-                if p.suffix.lower() == ".zip" and res.get("folder") and ART in p.resolve().parents:
-                    p.unlink()  # extracted -> the zip is no longer needed
-                return self._json(res)
-            if u.path == "/api/new":
-                S.new()
-                return self._json({"ok": True})
-            if u.path == "/api/printer/sync":  # RFID colours from the U1 -> project filaments
-                fs = printer.status()["filaments"]
+        if u.path == "/api/upload":  # binary 3MF -> replaces the session
+            replace_project(lambda: S.open(body, q.get("name", ["upload.3mf"])[0]))
+            return self._json({"ok": True})
+        if u.path == "/api/add":  # binary STL/3MF -> added to the session
+            n = q.get("name", ["part.stl"])[0]
+            res = add_files([(body, n)], n, q.get("plate", [1])[0])
+            return self._json(res, 200 if res["ok"] else 400)
+        r = json.loads(body or b"{}")
+        if u.path == "/api/open":
+            p = self._art(r["path"], (".3mf",))
+            replace_project(lambda: S.open(p.read_bytes(), p.name))
+            return self._json({"ok": True})
+        if u.path == "/api/add_path":
+            p = Path(r["path"]) if Path(r["path"]).is_absolute() else self._art(r["path"], (".3mf", ".stl", ".zip"))
+            res = add_files([(p.read_bytes(), p.name)], p.name, r.get("plate"))
+            if p.suffix.lower() == ".zip" and res.get("folder") and ART in p.resolve().parents:
+                p.unlink()  # extracted -> the zip is no longer needed
+            return self._json(res, 200 if res["ok"] else 400)
+        if u.path == "/api/new":
+            replace_project(S.new)
+            return self._json({"ok": True})
+        if u.path == "/api/printer/sync":  # RFID colours from the U1 -> project filaments
+            fs = printer.status()["filaments"]
+            return self._json(
+                S.op({"op": "set_filaments", "filaments": [{"colour": f["colour"], "type": f["type"]} for f in fs]})
+            )
+        if u.path == "/api/printer/send":  # last sliced G-code -> printer; start only on explicit request
+            res = S.st.get("result") or {}
+            pls = res.get("plates") or ([dict(res, plate=1)] if res.get("ok") else [])
+            want = int(r.get("plate") or (pls[0]["plate"] if pls else 1))
+            pr_ = next((x for x in pls if x.get("plate") == want), None)
+            if not pr_ or not pr_.get("ok"):
+                raise ValueError("slice first" if not pls else f"plate {r.get('plate')} has no G-code")
+            if res.get("stale") and not r.get("stale_ok"):
                 return self._json(
-                    S.op({"op": "set_filaments", "filaments": [{"colour": f["colour"], "type": f["type"]} for f in fs]})
+                    {
+                        "stale": True,
+                        "error": "the plate changed since slicing — slice again (or confirm sending the old G-code)",
+                    }
                 )
-            if u.path == "/api/printer/send":  # last sliced G-code -> printer; start only on explicit request
-                res = S.st.get("result") or {}
-                pls = res.get("plates") or ([dict(res, plate=1)] if res.get("ok") else [])
-                want = int(r.get("plate") or (pls[0]["plate"] if pls else 1))
-                pr_ = next((x for x in pls if x.get("plate") == want), None)
-                if not pr_ or not pr_.get("ok"):
-                    raise ValueError("slice first" if not pls else f"plate {r.get('plate')} has no G-code")
-                if res.get("stale") and not r.get("stale_ok"):
-                    return self._json(
-                        {
-                            "stale": True,
-                            "error": "the plate changed since slicing — slice again (or confirm sending the old "
-                            "G-code)",
-                        }
-                    )
-                g = JOBS / pr_["job"] / "plate_1.gcode"
-                name = (
-                    re.sub(r"[^\w.() -]+", "_", (r.get("name") or S.st["name"] or "u1web").strip()).strip(" .")
-                    or "u1web"
-                )
-                name = name if name.lower().endswith(".gcode") else name + ".gcode"
-                try:
-                    if not r.get("overwrite") and printer.exists(name):
-                        return self._json({"exists": True, "file": name})
-                    return self._json(printer.upload(g, name, start=bool(r.get("start"))))
-                except OSError as e:
-                    return self._json({"error": f"printer unreachable ({printer.HOST or 'no U1_HOST'}): {e}"}, 502)
-            if u.path == "/api/profiles/save":
-                return self._json(S.profile_save(r.get("kind", "global"), r.get("name"), r.get("id"), r.get("part")))
-            if u.path == "/api/filaments/save":
-                return self._json(S.filament_save(r["filament"], r.get("name")))
-            if u.path == "/api/filaments/delete":
-                return self._json(S.filament_delete(r["name"]))
-            if u.path == "/api/profiles/delete":
-                return self._json(S.profile_delete(r.get("kind", "global"), r["name"]))
-            if u.path == "/api/undo":
-                return self._json(S.undo())
-            if u.path == "/api/redo":
-                return self._json(S.redo())
-            if u.path == "/api/op":
-                return self._json(S.op(r))
-            if u.path == "/api/slice_abort":
-                ABORT.set()
-                for po in PROC:
-                    kill_cli(po)
-                return self._json({"ok": True})
-            if u.path == "/api/slice":
-                return self._json(do_slice(r.get("plate")))
-            if u.path == "/api/save":
-                return self._json({"ok": True, "path": S.save(r.get("name"))})
-            self._json({"error": "not found"}, 404)
-        except (KeyError, ValueError, FileNotFoundError) as e:
-            self._json({"error": str(e).strip("'\"")}, 400)
+            g = job_file(pr_)
+            if not g.is_file():
+                raise ValueError("the G-code is no longer on the server: slice again")
+            name = (
+                re.sub(r"[^\w.() -]+", "_", (r.get("name") or S.st["name"] or "u1web").strip()).strip(" .") or "u1web"
+            )
+            name = name if name.lower().endswith(".gcode") else name + ".gcode"
+            if not r.get("overwrite") and printer.exists(name):
+                return self._json({"exists": True, "file": name})
+            return self._json(printer.upload(g, name, start=bool(r.get("start"))))
+        if u.path == "/api/profiles/save":
+            return self._json(S.profile_save(r.get("kind", "global"), r.get("name"), r.get("id"), r.get("part")))
+        if u.path == "/api/filaments/save":
+            return self._json(S.filament_save(r["filament"], r.get("name")))
+        if u.path == "/api/filaments/delete":
+            return self._json(S.filament_delete(r["name"]))
+        if u.path == "/api/profiles/delete":
+            return self._json(S.profile_delete(r.get("kind", "global"), r["name"]))
+        if u.path == "/api/undo":
+            return self._json(S.undo())
+        if u.path == "/api/redo":
+            return self._json(S.redo())
+        if u.path == "/api/op":
+            return self._json(S.op(r))
+        if u.path == "/api/slice_abort":
+            stop_slice()
+            return self._json({"ok": True})
+        if u.path == "/api/slice":
+            return self._json(do_slice(None if r.get("plate") is None else int(r["plate"])))
+        if u.path == "/api/save":
+            return self._json({"ok": True, "path": S.save(r.get("name"))})
+        self._json({"error": "not found"}, 404)
 
     def log_message(self, *a):
         pass
 
 
+def shutdown(*_):
+    """SIGTERM/SIGINT: stop Orca too (in its container it would go on alone) and don't cut a commit or save in half"""
+    stop_slice()
+    kill_orca()  # systemd ends the docker client together with us: then PROC may be empty already
+    S.lock.acquire(timeout=5)
+    os._exit(0)
+
+
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, shutdown)  # as PID 1 in a container Python ignores it without a handler
+    signal.signal(signal.SIGINT, shutdown)
+    kill_orca()  # left over from a server that crashed or was killed while slicing
     print(f"u1web {config.VERSION} on http://0.0.0.0:{config.PORT}  data={JOBS}  models={ART}", file=sys.stderr)
     ThreadingHTTPServer(("0.0.0.0", config.PORT), H).serve_forever()

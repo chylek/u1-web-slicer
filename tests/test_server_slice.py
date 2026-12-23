@@ -37,7 +37,14 @@ def test_repeated_slice_of_unchanged_plate_reuses_result(tmp_path, monkeypatch):
         S = server.S
         S.op({"op": "add_primitive", "shape": "box", "size": [10, 10, 10]})
         runs = []
-        fake = lambda p: (runs.append(p) or {"plate": p, "ok": True, "seconds": 1, "time": "1m 0s"}, None)
+
+        def fake(p):
+            runs.append(p)
+            d = server.JOBS / f"{len(runs):012x}"
+            d.mkdir()
+            (d / "plate_1.gcode").touch()
+            return {"plate": p, "ok": True, "seconds": 1, "time": "1m 0s", "job": d.name}, None
+
         monkeypatch.setattr(server, "slice_plate", fake)
         assert server.do_slice()["ok"] and len(runs) == 1
         again = server.do_slice()

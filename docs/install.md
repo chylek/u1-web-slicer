@@ -62,4 +62,5 @@ Environment variables (the `environment:` block in Docker), or a `.env` file nex
 There is **no login** and **one shared session**, intended for one household on a trusted LAN: whoever can open
 the page can edit, slice, upload and start prints. Do not expose it to the internet. For access control use a
 reverse proxy with authentication or a VPN (WireGuard, Tailscale). The nginx example only allows private
-address ranges.
+address ranges. Requests sent by other web sites through your browser are refused; for this the proxy must keep
+the `Host` header (`proxy_set_header Host $host`, as in the example).

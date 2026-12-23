@@ -8,6 +8,7 @@ import os
 import pickle
 import re
 import threading
+import traceback
 from pathlib import Path
 
 import colormix
@@ -230,7 +231,8 @@ class Session:
         self.dir = jobs / os.environ.get("U1WEB_SESSION", "session")  # a 2nd instance (tests) uses its own
         self.dir.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
-        self.listeners = []  # callables(state) for SSE
+        self.listeners = []  # callables(state as JSON text) for SSE
+        self.edits = 0  # grows with every change of the plate, not with save/gap/lock: tells if a slice is outdated
         self.rev, self.st, self.cfg = 0, None, None
         self.geos = GeoStore(self.dir / "blobs")
         self.dirty = set()
@@ -286,6 +288,7 @@ class Session:
             self.st["result"] = dict(self.st["result"], stale=True)  # the plate changed since slicing
         self.st["wipe"]["need"] = [self.needs_tower(self.on_plate(p)) for p in range(1, self.nplates() + 1)]
         self.rev += 1
+        self.edits += record
         self.st["rev"] = self.rev
         (self.dir / "state.json").write_text(json.dumps(self.st))
         if record:  # new edit after an undo drops the redo branch
@@ -300,11 +303,16 @@ class Session:
             self.db.execute("insert or replace into meta values ('cursor', ?)", (str(new),))
             self.db.execute("delete from hist where id <= ?", (new - self.HISTORY,))
             self.db.commit()
+        self._push()
+
+    def _push(self):
+        """send the state to every window. When it can't be built they keep their connection and get the next one"""
+        try:
+            s = json.dumps(self.state())  # text, made under the lock: the lists inside keep changing with later edits
+        except Exception:
+            return traceback.print_exc()
         for f in list(self.listeners):
-            try:
-                f(self.state())
-            except Exception:
-                self.listeners.remove(f)
+            f(s)
 
     def _step(self, direction):
         cur = self._cursor()
@@ -318,7 +326,7 @@ class Session:
             raise ValueError("nothing to " + ("undo" if direction < 0 else "redo"))
         undone = self.db.execute("select label from hist where id = ?", (cur,)).fetchone()
         st = json.loads(row[1])
-        res = self.st.get("result")
+        res = self.st.get("result") if st.get("proj") == self.st.get("proj") else None  # not another project's slice
         st["result"] = dict(res, stale=True) if res else None  # undo/redo changes the plate too
         st["gap"] = self.gap()
         locks = {o["id"]: o["lock"] for o in self.st["objects"] if o.get("lock")}
@@ -331,6 +339,7 @@ class Session:
         self._vcache = {}
         self.db.execute("insert or replace into meta values ('cursor', ?)", (str(row[0]),))
         self.db.commit()
+        self.edits += 1
         self._commit(record=False)
         return {
             "ok": True,
@@ -420,34 +429,34 @@ class Session:
     slicing = False  # a slice is running (shared by every window via the state push)
 
     def set_slicing(self, v):
-        self.slicing = v
-        for f in list(self.listeners):
-            try:
-                f(self.state())
-            except Exception:
-                self.listeners.remove(f)
+        with self.lock:
+            self.slicing = v
+            self._push()
 
     def state(self):
-        s = dict(self.st)
-        s["slicing"] = self.slicing
-        s["gap"] = self.gap()
-        s["profile"], s["profile_modified"] = self.profile_status()
-        s["my_changes"] = self.my_changes()
-        s["objects"] = [
-            dict(
-                o,
-                parts=[{"name": p["name"], "type": p.get("type", "normal_part")} for p in self.geos[o["gid"]]["parts"]],
-                pcfg=self.pcfg(o),
-                shape=self.geos[o["gid"]].get("shape"),
-            )
-            for o in self.st["objects"]
-        ]
-        s["filaments"] = self.fil_info()
-        s["mix_colours"] = self.mix_colours()
-        cur = self._cursor()
-        s["can_undo"] = bool(self.db.execute("select 1 from hist where id < ?", (cur,)).fetchone())
-        s["can_redo"] = bool(self.db.execute("select 1 from hist where id > ?", (cur,)).fetchone())
-        return s
+        with self.lock:  # the undo cursor is read through the one shared database connection
+            s = dict(self.st)
+            s["slicing"] = self.slicing
+            s["gap"] = self.gap()
+            s["profile"], s["profile_modified"] = self.profile_status()
+            s["my_changes"] = self.my_changes()
+            s["objects"] = [
+                dict(
+                    o,
+                    parts=[
+                        {"name": p["name"], "type": p.get("type", "normal_part")} for p in self.geos[o["gid"]]["parts"]
+                    ],
+                    pcfg=self.pcfg(o),
+                    shape=self.geos[o["gid"]].get("shape"),
+                )
+                for o in self.st["objects"]
+            ]
+            s["filaments"] = self.fil_info()
+            s["mix_colours"] = self.mix_colours()
+            cur = self._cursor()
+            s["can_undo"] = bool(self.db.execute("select 1 from hist where id < ?", (cur,)).fetchone())
+            s["can_redo"] = bool(self.db.execute("select 1 from hist where id > ?", (cur,)).fetchone())
+            return s
 
     @staticmethod
     def _mesh_key(p):
@@ -565,6 +574,7 @@ class Session:
         self.st = {
             "gap": self.gap() if self.st else GAP,
             "rev": self.rev,
+            "proj": tag,  # which project a slice belongs to
             "name": Path(name).stem if name != "new" else "",
             "bed": ui["bed"],
             "filaments": ui["filaments"],
@@ -583,7 +593,10 @@ class Session:
 
     def open(self, data, name):
         with self.lock:
-            ui, geos = threemf.parse(data)
+            try:
+                ui, geos = threemf.parse(data)
+            except Exception as e:
+                raise ValueError(f"{name} could not be opened ({str(e) or type(e).__name__})") from e
             self.load_scene(ui, geos, name)
 
     def new(self):
@@ -599,11 +612,13 @@ class Session:
             plate = int(plate or 1)
             ids, added, notes, self.add_skipped = [], [], [], []
             for d, n in files:
+                had = len(self.st["objects"])
                 try:
                     a, note = self._add_one(d, n, plate)
-                except Exception:
+                except Exception as e:
+                    del self.st["objects"][had:]
                     if len(files) == 1:
-                        raise
+                        raise ValueError(f"{n} could not be read ({str(e) or type(e).__name__})") from e
                     self.add_skipped.append((n, "broken or empty model, could not be read"))
                     continue
                 added += a
@@ -2343,7 +2358,7 @@ class Session:
         """objects flagged with a role stop being printed objects: each becomes a modifier/negative/... volume inside
         every other object
         (same plate, bbox overlap). -> (geos, build objects)"""
-        geos = dict(self.geos)
+        geos = {o["gid"]: self.geos[o["gid"]] for o in olist}  # loads what isn't in memory yet
         out = []
         n = len(self.st["filaments"])
         grads = {n + 1 + i for i, rec in enumerate(self.mix_rows()) if len(rec) > 2}
@@ -2387,7 +2402,7 @@ class Session:
                 geos[gid] = dict(g, parts=parts)
                 bo.update(gid=gid, ext=ext, pcfg=pc)
             if grads:  # Orca only fades a gradient mix where it is *painted*: paint a part that simply uses one
-                g = geos[bo["gid"]] if bo["gid"] in geos else self.geos[bo["gid"]]  # plain copy of a lazy store
+                g = geos[bo["gid"]]
                 parts = [dict(p) for p in g["parts"]]
                 for p, e in zip(parts, bo["ext"]):
                     if e in grads and p.get("type", "normal_part") == "normal_part":
@@ -2419,6 +2434,8 @@ class Session:
         v = {**self.cfg, **self.st["overrides"]}
         f = lambda k, d: float(str(v.get(k) or d).strip("[]\"'").split(",")[0])
         lh = f("layer_height", 0.2)
+        if lh <= 0:
+            raise ValueError("the layer height must be more than 0 mm")
         lo = min(0.5, f("mixed_filament_height_lower_bound", 0.04) / lh)
         hi = max(0.5, min(1 - lo, f("mixed_filament_height_upper_bound", 0.16) / lh))
         sq = lambda a: lo + (hi - lo) * min(1.0, max(0.0, float(a)))
@@ -2475,19 +2492,19 @@ class Session:
         """per plate (store=False): preview data + learn the real wipe tower footprint from the G-code; "
         "store=True: keep the result. Returns True when the tower (brim included) stuck out of the bed and was
         moved back inside: Orca doesn't flag that, the printer fails mid-print -> slice that plate again"""
-        moved = False
+        moved, meta = False, None
+        if gcode is not None and res.get("ok"):  # before taking the lock: it takes seconds, edits must not wait for it
+            import gzip
+
+            meta, b = gcodeprev.parse(gcode)
+            if not meta["count"]:  # never show an empty Layers screen as a success
+                res.update(
+                    ok=False, error="Sliced, but the G-code has no toolpaths to preview (wrong printer profile?)"
+                )
+            (gcode.parent / "preview.json").write_text(json.dumps(meta))
+            (gcode.parent / "preview.bin.gz").write_bytes(gzip.compress(b, 5))
         with self.lock:
-            if gcode is not None and res.get("ok"):
-                meta, b = gcodeprev.parse(gcode)
-                import gzip
-
-                if not meta["count"]:  # never show an empty Layers screen as a success
-                    res.update(
-                        ok=False, error="Sliced, but the G-code has no toolpaths to preview (wrong printer profile?)"
-                    )
-
-                (gcode.parent / "preview.json").write_text(json.dumps(meta))
-                (gcode.parent / "preview.bin.gz").write_bytes(gzip.compress(b, 5))
+            if meta:
                 w = self.st["wipe"]
                 if meta.get("tower") and w["enabled"]:
                     t, (wx, wy) = meta["tower"], self.wipe_xy(plate)

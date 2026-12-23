@@ -275,6 +275,8 @@ def load_stl(data, name):
     else:
         v = [tuple(map(float, m)) for m in re.findall(rb"vertex\s+(\S+)\s+(\S+)\s+(\S+)", data)]
         tris = [v[i : i + 3] for i in range(0, len(v) - 2, 3)]
+    if not tris:
+        raise ValueError("no triangles in it: cut short or not an STL")
     idx, vs, ts = {}, [], []
     for t in tris:
         row = []
