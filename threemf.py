@@ -458,7 +458,7 @@ def base_value(k, base, step):
     out = []
     for i, s in enumerate(map(int, step)):
         i = min(i, len(own) - 1)
-        a = v[sum(own[:i]) : sum(own[: i + 1])]
+        a = v[sum(own[:i]) : sum(own[: i + 1])] if k != "filament_flow_support" else ["standard", "high_flow"]
         out += (a + a[-1:] * s)[:s]
     return out
 

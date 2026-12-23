@@ -217,6 +217,10 @@ def filament_preset(cfg, i, preset):  # preset = name of a built-in or a {key: [
     step = [int(x) for x in cfg.get("filament_flow_step_size") or ["1"] * n]
     a, b, L = sum(step[:i]), sum(step[: i + 1]), len(p.get("filament_flow_support", ["standard"]))
     pad = lambda v: (list(v) + [v[-1]] * L)[:L]
+    base = json.loads(threemf.BASE)
+    for k in p:  # an older project may lack some: with the wrong flow support Orca takes a neighbour's temperature
+        if k not in cfg and k in base:
+            cfg[k] = threemf.base_value(k, base, step)
     for k, v in cfg.items():
         if not isinstance(v, list):
             continue
@@ -1213,11 +1217,11 @@ class Session:
                 raise ValueError("facing needs a direction, not [0, 0, 0]")
             face = [c / ln for c in face]
         m = o["m"]
-        turned = (  # a mirrored object: its triangles run the other way round
+        mirrored = (
             m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6]) + m[2] * (m[3] * m[7] - m[4] * m[6])
         ) < 0
 
-        def faces(v):
+        def faces(v, turned):
             a, b, c = v if not turned else (v[0], v[2], v[1])
             u, w = [b[j] - a[j] for j in range(3)], [c[j] - a[j] for j in range(3)]
             n = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]]
@@ -1228,9 +1232,10 @@ class Session:
 
         def region(p):
             V = [W(v) for v in p["verts"]]
+            turned = face and mirrored != (threemf.volume(p) < 0)  # its triangles run the other way round
             for t, (a, b, c) in enumerate(p["tris"]):
                 v = (V[a], V[b], V[c])
-                if not face or faces(v):
+                if not face or faces(v, turned):
                     yield t, v, classify
 
         return region
