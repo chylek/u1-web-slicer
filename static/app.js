@@ -3665,19 +3665,20 @@ const postJ = (url, o) => call(url, {method: 'POST', body: JSON.stringify(o || {
 let lastEdit = Promise.resolve(); // edits go out one after another: of two quick taps the second must not arrive first
 const edited = () => Promise.race([lastEdit, new Promise((r) => setTimeout(r, 10000))]); // one stuck on a dead connection must not hold up the rest
 const edit = (url, o) => (lastEdit = edited().then(() => postJ(url, o)));
-// volumes, plates and mixes are removed by their number: until the list is redrawn a second tap on a bin would hit the next one
-let removing = false;
+// volumes, plates and mixes are removed by their number: until the list is redrawn a second tap on a bin would hit the next one.
+// Only for 15 s (the 10 above and the request itself): an answer that never comes must not block the bins for good
+let removing = 0; // when the removal on its way was asked for
 // resolves when the change is on the screen, so callers can read S and objs right away
 async function op(body) {
   const bin = ['del_part', 'del_plate', 'mix_del'].includes(body.op);
-  if (bin && removing) return null;
-  removing ||= bin;
+  if (bin && Date.now() - removing < 15000) return null;
+  if (bin) removing = Date.now();
   try {
     const r = await edit('/api/op', body);
     if (r?.rev) await seen(r.rev);
     return r;
   } finally {
-    if (bin) removing = false;
+    if (bin) removing = 0;
   }
 }
 async function seen(rev) {
