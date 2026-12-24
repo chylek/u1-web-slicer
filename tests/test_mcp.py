@@ -178,6 +178,10 @@ def test_the_tower_of_every_plate_can_be_moved_but_not_off_the_bed(srv, mcp):
     for x, y in ((-500, 30), (20, 5000), (0, 30)):  # at 0 the brim hangs off
         e = mcp.bad("set_wipe_tower", x=x, y=y, plate=2)
         assert e.startswith("the prime tower would stand off the bed: on plate 2 x can be 7 to ")
+    mcp("set_wipe_tower", x=7, y=8, plate=2)  # right at the edge: the next edit doesn't send it to another corner
+    mcp("set_settings", settings={"wall_loops": 3})
+    assert mcp("get_scene")["wipe_tower"]["plates"] == [one, [7, 8]]
+    mcp("set_wipe_tower", x=20, y=30, plate=2)
     assert "must be a number" in mcp.bad("set_wipe_tower", x="left", y=5)
     assert mcp("get_scene")["wipe_tower"]["plates"] == [one, [20, 30]]
 

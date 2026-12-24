@@ -1786,9 +1786,6 @@ class Session:
         seen = ((self.st["wipe"].get("seen") or []) + [None] * p)[p - 1]  # [guess at that time, footprint]
         return seen[1] if seen and seen[0] in (None, guess) else guess
 
-    def needs_tower(self, objs):
-        return self.tower(1, objs) is not None
-
     def _measured(self, p, fp):
         """remember the real footprint of plate p's tower, for as long as the guess for it stays the same"""
         n = self.nplates()
@@ -1853,11 +1850,12 @@ class Session:
         w, b = self.st["wipe"], self.st["bed"]
         known = p <= len(w.get("pos") or [])
         wx, wy = self.wipe_xy(p)
-        f, gap, m = self.tower(p), 4, 3  # m: bed margin; Orca shifts the real tower ~2 mm with its position
+        f, gap = self.tower(p), 4
         if not f:
             return ""
         boxes = [self.bbox(o) for o in self.on_plate(p)]
-        free = lambda x, y: (
+        # m: bed margin; Orca shifts the real tower ~2 mm with its position
+        free = lambda x, y, m=3: (
             (
                 x + f[0] >= b["x0"] + m
                 and x + f[1] <= b["x1"] - m
@@ -1869,9 +1867,9 @@ class Session:
                 for q in boxes
             )
         )
-        if known and free(wx, wy):
+        if known and free(wx, wy, 0):  # set by the user right at the edge: it stays (after_slice() checks the real one)
             return ""
-        xs, ys = (b["x0"] + m - f[0], b["x1"] - m - f[1]), (b["y0"] + m - f[2], b["y1"] - m - f[3])
+        xs, ys = (b["x0"] + 3 - f[0], b["x1"] - 3 - f[1]), (b["y0"] + 3 - f[2], b["y1"] - 3 - f[3])
         corners = [(x, y) for y in ys[::-1] for x in xs[::-1]]  # back-right, back-left, front-right, front-left
         best = next((c for c in corners if free(*c)), None)
         if not best:
