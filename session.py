@@ -26,6 +26,13 @@ import threemf
 GAP = 6  # mm: default object spacing; also the least clearance around the prime tower
 
 
+def own_pattern(row):
+    """the hand-made layer pattern of a mix row, or "" """
+    rest = [x.strip() for x in row.split(",")][5:]
+    pattern = "".join(x for i, x in enumerate(rest) if re.match(r"[\d\[]", x) and (i or x not in ("0", "1")))
+    return pattern if re.fullmatch(r"([1-9]|\[[1-9]\d?\])+", pattern) else ""
+
+
 def parse_mix_row(row, exact=False):
     """Orca mixed_filament_definitions row -> normalized (ids, weights), as MixedFilament.cpp parse_row_definition reads
     it; ValueError for a row that Orca skips. Pairs: 'a,b,en,custom,pctB', printed in whole layers (colormix.layers;
@@ -37,8 +44,7 @@ def parse_mix_row(row, exact=False):
         raise ValueError(f"bad mix '{row}'")
     pct, rest = min(100, max(0, more[-1])), t[5:]
     of = lambda c: next((x[1:] for x in rest if x[:1].lower() == c and len(x) > 1), "")
-    pattern = "".join(x for i, x in enumerate(rest) if re.match(r"[\d\[]", x) and (i or x not in ("0", "1")))
-    if re.fullmatch(r"([1-9]|\[[1-9]\d?\])+", pattern):  # ponytail: one share for all walls ("12,13" differs per wall)
+    if pattern := own_pattern(row):  # ponytail: one share for all walls ("12,13" differs per wall)
         n = collections.Counter(int(x.strip("[]")) for x in re.findall(r"\d|\[\d+\]", pattern))
         n = {{1: a, 2: b}.get(i, i): k for i, k in n.items()}
         n = n if len(n) > 1 else {a: 0, b: 0} | n
@@ -67,6 +73,19 @@ def encode_mix(ids, weights, grad=None):
     pct = round(100 * ws[1] / (ws[0] + ws[1]))
     g = "".join(map(str, ids)) if max(ids) < 10 else "/".join(map(str, ids))
     return f"{ids[0]},{ids[1]},1,1,{pct},0,g{g},w{'/'.join(map(str, ws))},m0"  # m0 = layer cycle (Orca's choice for 3+)
+
+
+def layer_pattern(ids, weights):
+    """row of a mix as a hand-made layer pattern: whole layers in turn, also where Orca splits the layers. In it 1 and 2
+    are the row's a and b, any other number is the filament itself, so a and b are the two lowest"""
+    parts, seq, total = sorted(zip(ids, weights)), [], sum(weights)
+    left = [0] * len(parts)
+    for _ in range(total // math.gcd(*weights)):
+        left = [x + w for x, (_, w) in zip(left, parts)]
+        k = left.index(max(left))
+        left[k] -= total
+        seq.append(k + 1 if k < 2 else parts[k][0])
+    return f"{parts[0][0]},{parts[1][0]},1,1,50,0,{''.join(str(i) if i < 10 else f'[{i}]' for i in seq)}"
 
 
 def enabled_mixes(mix):
@@ -2960,7 +2979,7 @@ class Session:
         geos = {o["gid"]: self.geos[o["gid"]] for o in olist}  # loads what isn't in memory yet
         out = []
         n = len(self.st["filaments"])
-        grads = {n + 1 + i for i, rec in enumerate(self.mix_rows()) if len(rec) > 2}
+        grads = {n + 1 + i for i, rec in enumerate(self.mix_rows()) if len(rec) > 2 or self._any_share()}
         mods = [o for o in olist if o.get("role")]
         used = set()
         for o in olist:
@@ -2993,7 +3012,8 @@ class Session:
                     e in own.get(p.get("type", "normal_part"), ()) for p, e in zip(geos[bo["gid"]]["parts"], bo["ext"])
                 ]
                 bo["pcfg"] = [{**of, **c} if h else c for h, c in zip(has, bo["pcfg"])]
-            # Orca only fades a gradient mix where it is *painted*: paint a part that simply uses one
+            # Orca only splits layers (a fade, or any mix with Subdivide Mix Layer) where the mix is *painted*: paint a
+            # part that simply uses one
             if grads and not rest:
                 g = geos[bo["gid"]]
                 parts = [dict(p) for p in g["parts"]]
@@ -3034,19 +3054,28 @@ class Session:
         (0.04-0.16 mm), so at 0.1 mm layers 90->10 can only be 60->40. Orca would clamp the ends instead, leaving the
         bottom and top flat and the whole change in the middle; squeezing spreads it over the full height. The thinnest
         layers of the objects (of objs) that use the mix count.
+        For a fade Orca splits the layers of the whole plate, and a filament gets no less than such a sublayer of each:
+        90/10 beside it came out as 80/20. The other mixes go as patterns of whole layers there.
         -> (the rows, {filament number: (layer height, shares)} of the fades too small for Orca: it prints them flat)"""
         rows, flat = self.mixes(), {}
         f = lambda v, k, d: float(str(threemf.scalar(v.get(k)) or d).split(",")[0])
         for o in (None, *objs):
             if f(self._settings(o), "layer_height", 0.2) <= 0:
                 raise ValueError(f"the layer height{' of ' + o['name'] if o else ''} must be more than 0 mm")
+        shares = self._any_share()
+        fade = not shares and "dithering_local_z_mode" in self._ov(objs)
+        whole = lambda row, rec: row if own_pattern(row) else layer_pattern(*rec)
         for n, rec in enumerate(self.mix_rows()):
-            if len(rec) < 3:
+            if len(rec) < 3 and not shares:
+                rows[n] = whole(rows[n], rec) if fade else rows[n]
                 continue
             i = len(self.st["filaments"]) + 1 + n
             vs = [self._settings(o) for o in objs if i in self.used_filaments([o])] or [self._settings()]
             lh = min(f(v, "layer_height", 0.2) for v in vs)
             lo = min(0.5, f(vs[0], "mixed_filament_height_lower_bound", 0.04) / lh)
+            if len(rec) < 3:
+                rows[n] = whole(rows[n], rec) if min(rec[1]) < 100 * lo else rows[n]
+                continue
             hi = max(0.5, min(1 - lo, f(vs[0], "mixed_filament_height_upper_bound", 0.16) / lh))
             s, e = (lo + (hi - lo) * a / 100 for a in rec[2])
             rows[n] = re.sub(r"(?i)\br1/[\d.]+/[\d.]+", f"r1/{s:.4f}/{e:.4f}", rows[n])

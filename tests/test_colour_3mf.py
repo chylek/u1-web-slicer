@@ -304,6 +304,26 @@ def test_a_fade_too_small_for_the_layers_is_said(new_session):
     assert "filament 6" in s.flat_fades(1)[0]
 
 
+def test_mixes_beside_a_fade_keep_their_shares(new_session):
+    s = new_session()
+    for ids, ws in (([1, 2], [90, 10]), ([4, 1, 2], [80, 10, 10])):
+        s.op({"op": "mix_add", "ids": ids, "weights": ws})
+    s.op({"op": "mix_add", "a": 3, "b": 4, "gradient": [90, 10]})
+    for e in (5, 6):
+        s.op({"op": "add_primitive", "shape": "box", "size": [10, 10, 10], "ext": e})
+    rows = lambda: json.loads(read(s.build(plate=1), CONFIG))["mixed_filament_definitions"].split(";")
+    was = s.st["mix"].split(";")
+    assert rows()[:2] == was[:2]
+    s.op({"op": "add_primitive", "shape": "box", "size": [10, 10, 10], "ext": 7})  # Orca splits the layers for it
+    assert [sorted(r.rpartition(",")[2]) for r in rows()[:2]] == [list("1" * 9 + "2"), list("12" + "4" * 8)]
+    assert [session.parse_mix_row(r) for r in rows()[:2]] == s.mix_rows()[:2] and s.st["mix"].split(";") == was
+    s = new_session()
+    s.op({"op": "set_global", "settings": {"dithering_local_z_mode": "1"}})
+    s.op({"op": "mix_add", "a": 1, "b": 2, "pct": 40})
+    s.op({"op": "add_primitive", "shape": "box", "size": [10, 10, 10], "ext": 5})
+    assert 'paint_color="2C"' in read(s.build(plate=1))  # any share prints only where the mix is painted
+
+
 # ---------- colours and spools
 
 SPOOLS = [
