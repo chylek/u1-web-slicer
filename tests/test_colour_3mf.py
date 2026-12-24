@@ -435,6 +435,13 @@ def test_added_parts_keep_their_settings(new_session):
     assert s.pcfg(s.st["objects"][1]) == [{}, {"sparse_infill_density": "100%"}]
 
 
+def test_added_parts_of_a_file_without_colours_keep_their_filaments(new_session):
+    s, data = new_session(), box((2, 4, 6))
+    files = {n: read(data, n) for n in (MODEL, PARTS)}  # no project settings, like the files of a generator
+    s.add(pack(files), "generated.3mf")
+    assert s.st["objects"][0]["ext"] == [2, 4, 1]
+
+
 def test_many_filaments_do_not_block(new_session):
     """10 filaments took 17 s with the lock held: every mix of 3 and 4 of them"""
     import colormix

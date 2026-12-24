@@ -912,6 +912,8 @@ class Session:
                     best = self._options(pal, rows, i, self.st["filaments"])[0]
                     new[i] = self._option_id(best)
                     notes.append(f"{pal[i - 1]}→{new[i]} (ΔE {best['de']})")
+        else:  # our own generators' files say only which filament a part has
+            new = {i: i for i in range(1, len(self.st["filaments"]) + 1)}
         self._remap(added, lambda e: new.get(e, 1))
         return added, ", ".join(notes), ui["warnings"]
 
