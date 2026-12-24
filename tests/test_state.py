@@ -88,6 +88,9 @@ def test_numbers_that_do_not_exist_are_refused(new_session):
         ):
             refused(s, "filament", **op)
     refused(s, "filament 6", op="paint", id="o1", part=0, set={"6": [0]})
+    refused(s, "filament 6", op="set_global", settings={"wall_filament": "6"})
+    refused(s, "filament 5", op="set_object_settings", id="o1", settings={"support_filament": "5"})  # a mix
+    s.op({"op": "set_object_settings", "id": "o1", "settings": {"wall_filament": "5"}}), s.undo()
     refused(s, "filament 6", op="paint_brush", id="o1", part=0, filament=6, strokes=[])
     fs = [{"colour": f["colour"]} for f in s.st["filaments"]]
     refused(s, "filament 9", op="apply_colour_map", filaments=fs, map={"1": {"kind": "phys", "ext": 9}})

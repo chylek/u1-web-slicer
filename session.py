@@ -775,7 +775,8 @@ class Session:
         }
         self._find_changes()
         top = len(ui["filaments"]) + len(self.mixes())
-        if none := sorted(i for i in self.used_filaments() if i > top):
+        named = {v for *_, v in self._filament_settings(objs, project=True)}
+        if none := sorted(i for i in self.used_filaments() | named if i > top):
             self._remap(objs, lambda e: e if e <= top else 1)
             warn.append(
                 f"Filament {', '.join(map(str, none))} does not exist in this file: what used it has filament 1"
@@ -1925,11 +1926,17 @@ class Session:
             if (lk := self.st["locks"].get(o["id"])) and r.get("token") != lk["token"]
         }
 
-    @staticmethod
-    def _put_obj_settings(cur, r):
+    def _check_settings(self, new, keys, cur, what):
+        out = check_settings(new, keys, cur, what)
+        for k in NO_PROFILE & {*out}:  # a filament that has to exist; supports print with a real one only
+            if out[k] not in (None, cur.get(k)):
+                self._filament(out[k], mixes=not k.startswith("support"), none=True)
+        return out
+
+    def _put_obj_settings(self, cur, r):
         """r["settings"] = changes to the object's or part's own settings `cur` (null takes one off), r["cfg"] = all"""
-        new = check_settings(r.get("cfg"), threemf.OBJ_SETTINGS, cur, "a per-object setting")
-        new |= check_settings(r.get("settings"), threemf.OBJ_SETTINGS, cur, "a per-object setting")
+        new = self._check_settings(r.get("cfg"), threemf.OBJ_SETTINGS, cur, "a per-object setting")
+        new |= self._check_settings(r.get("settings"), threemf.OBJ_SETTINGS, cur, "a per-object setting")
         if "cfg" in r:
             cur.clear()
         merge_settings(cur, new)
@@ -2594,7 +2601,9 @@ class Session:
                 self._set_wipe_xy(p, x, y)
             elif k == "set_global":  # value None = back to the project value (the profile stays, shown as modified)
                 base, ov = self.st["settings"], self.st["overrides"]
-                new = check_settings(r["settings"], threemf.SETTINGS, base | ov, "a print setting (see find_settings)")
+                new = self._check_settings(
+                    r["settings"], threemf.SETTINGS, base | ov, "a print setting (see find_settings)"
+                )
                 merge_settings(ov, {a: None if v == str(base.get(a)) else v for a, v in new.items()})
             elif k == "dedupe_mixes":
                 msg = self.dedupe_mixes()
