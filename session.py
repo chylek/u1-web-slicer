@@ -154,23 +154,28 @@ class GeoStore(dict):
         g = pickle.loads((self.d / f"g-{gid}.pkl").read_bytes())
         sid = g["shape"]
         if sid not in self.shapes:
-            self.shapes[sid] = pickle.loads((self.d / f"s-{sid}.pkl").read_bytes())
-            for p in self.shapes[sid]:
+            shape = pickle.loads((self.d / f"s-{sid}.pkl").read_bytes())
+            for p in shape:  # a step mostly changes one part: the others are the same lists again, not one more copy
+                same = lambda q: q["verts"] == p["verts"] and q["tris"] == p["tris"]
+                if q := next((q for s in self.shapes.values() for q in s if same(q)), None):
+                    p.update(verts=q["verts"], tris=q["tris"], _k=q["_k"])
                 mesh_key(p)
+            self.shapes[sid] = shape
         parts = [dict(sp, name=n, paint=pa) for sp, n, pa in zip(self.shapes[sid], g["names"], g["paint"])]
         geo = {"name": g["name"], "shape": sid, "parts": parts}
         self[gid] = geo
         return geo
 
-    def keep(self, gids, shapes=True):
-        """forget the other geometries; they load again when an undo needs them. shapes: keep the meshes, an undo must
-        not send a big model to the browsers again"""
+    def keep(self, gids, shapes=20):
+        """forget the other geometries; they load again when an undo needs them. shapes: how many meshes stay besides,
+        an undo of the last steps must not send a big model to the browsers again"""
         for gid in list(self):
             if gid not in gids:
                 self.pop(gid, None)
-        if not shapes:
-            used = {g.get("shape") for g in self.values()}
-            self.shapes = {sid: s for sid, s in self.shapes.items() if sid in used}
+        used = {g.get("shape") for g in self.values()}
+        spare = [sid for sid in self.shapes if sid not in used]
+        for sid in spare[: max(0, len(spare) - shapes)]:
+            del self.shapes[sid]
 
     def persist(self, gid):
         geo = self[gid]
@@ -783,7 +788,7 @@ class Session:
             )
         self.fix_wipe()
         self._commit(label=f"open {name}")
-        self.geos.keep({o["gid"] for o in objs}, shapes=False)
+        self.geos.keep({o["gid"] for o in objs}, shapes=0)
         return warn
 
     def _find_changes(self):

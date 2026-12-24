@@ -339,6 +339,13 @@ def test_only_the_current_geometry_stays_in_memory(new_session):
     s.undo(), s.undo()
     g = s.geo(s.obj("o1")["gid"], [key])["parts"][0]
     assert "pos" not in g and [c for c in s.geos[s.obj("o1")["gid"]]["parts"][0]["paint"] if c] == ["8"] * 3
+    s.op({"op": "add_part", "id": "o1", "kind": "modifier"})
+    for x in range(30):
+        s.op({"op": "move_part", "id": "o1", "part": 1, "x": x})
+    assert len(s.geos.shapes) == 21
+    s = session.Session(s.jobs, s.art)
+    s.undo(), s.undo()  # the body is in memory once, however many steps are read
+    assert len({id(shape[0]["verts"]) for shape in s.geos.shapes.values()}) == 1 < len(s.geos.shapes)
 
 
 # ---------- ids, names, locks
