@@ -634,6 +634,11 @@ async function apply(st = latest) {
   if (seq !== loading) return; // a newer state arrived meanwhile
   const at = S && plateOffset(curPlate);
   const brush = PM && mix[PM.state - nPhys() - 1]?.raw; // painting with a mix: its number can change, or it is gone
+  if (S && st.plates < S.plates) {
+    // a plate is gone (deleted elsewhere, or empty and tidied up by Arrange): mine may have another number now
+    const mine = st.objects.find((o) => S.objects.some((q) => q.id === o.id && q.plate === curPlate));
+    if (mine) curPlate = mine.plate;
+  }
   S = st;
   mix = parseMix(st.mix || '');
   if (brush) PM.state = nPhys() + 1 + mix.findIndex((m) => m.raw === brush);
