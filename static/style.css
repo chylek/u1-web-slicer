@@ -542,7 +542,7 @@ button:disabled {
   flex: 1;
 }
 .mixed .fields input,
-.mixed .mut input[type='number'] {
+.mixed ~ .mut input[type='number'] {
   width: 70px;
   flex: none;
   height: 40px;
@@ -1047,7 +1047,8 @@ input[type='range'] {
 .frm select {
   text-align: left;
 }
-.frm input[type='checkbox'] {
+.frm input[type='checkbox'],
+.mixed ~ .mut input[type='checkbox'] {
   width: 22px;
   height: 22px;
 }
