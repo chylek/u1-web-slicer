@@ -365,6 +365,28 @@ def test_the_rest_comes_down_when_its_base_leaves(new_session):
     assert abs(s.bbox(s.obj("o1"))[4] - 15) < 1e-6
 
 
+def test_a_part_that_leaves_takes_its_hole_along(new_session):
+    s = new_session()
+    s.op({**BOX, "size": [30, 30, 10], "x": 60, "y": 60, "ext": 2})
+    s.op({"op": "add_part", "id": "o1", "kind": "negative", "size": [5, 5, 10], "x": 60, "y": 60, "z": 0, "ext": 1})
+    s.op({"op": "add_part", "id": "o1", "kind": "part", "size": [10, 10, 10], "x": 60, "y": 60, "z": 10, "ext": 3})
+    s.op({"op": "add_part", "id": "o1", "kind": "modifier", "size": [8, 8, 20], "x": 60, "y": 60, "z": 0, "ext": 4})
+    s.op({"op": "set_part", "id": "o1", "part": 3, "settings": {"wall_loops": 5}})
+    s.op({"op": "add_part", "id": "o1", "kind": "support_blocker", "size": [5, 5, 5], "x": 90, "y": 200, "z": 0})
+    look = lambda o: [
+        (p.get("type", "normal_part"), e, c) for p, e, c in zip(s.geos[o["gid"]]["parts"], o["ext"], s.pcfg(o))
+    ]
+    before, hole, zone = look(s.obj("o1")), ("negative_part", 1, {}), ("modifier_part", 4, {"wall_loops": "5"})
+    s.op({"op": "extract_part", "id": "o1", "part": 0})
+    assert look(s.obj("o2")) == [("normal_part", 2, {}), hole, zone]
+    assert look(s.obj("o1")) == [("normal_part", 3, {}), zone, ("support_blocker", 2, {})]
+    s.undo()
+    assert look(s.obj("o1")) == before
+    s.op({**BOX, "x": 200, "y": 200})
+    s.op({"op": "extract_part", "id": "o1", "part": 0, "into": s.st["objects"][-1]["id"]})
+    assert look(s.st["objects"][-1]) == [("normal_part", 1, {}), ("normal_part", 2, {}), hole, zone]
+
+
 def test_grouping_keeps_holes_settings_and_roles(new_session):
     s = new_session()
     s.op({**BOX, "size": [40, 40, 20], "x": 60, "y": 60})

@@ -1325,6 +1325,15 @@ class Session:
         return region
 
     # ---------- layout
+    @staticmethod
+    def _local_box(p):
+        return [f(v[j] for v in p["verts"]) for j in range(3) for f in (min, max)]
+
+    def _reach(self, p, boxes):
+        """which of the solid parts (their _local_box) of an object its modifier, negative volume... p overlaps"""
+        q = self._local_box(p)
+        return [n for n, b in enumerate(boxes) if all(q[j] < b[j + 1] and b[j] < q[j + 1] for j in (0, 2, 4))]
+
     def _merge_into(self, o, so):
         """so's volumes (paint, filament, own settings and world position kept) become parts of o; so is removed. An
         object that acts as a modifier, negative volume... goes in as such a volume. -> what gets lost: settings Orca
@@ -2461,16 +2470,18 @@ class Session:
                     raise ValueError("only solid parts can leave their object (modifiers: use Move volume)")
                 if sum(q.get("type", "normal_part") == "normal_part" for q in parts) < 2:
                     raise ValueError(f"{p['name']} is the only solid part — merge the whole object instead")
-                pc = self.pcfg(o)
-                e, c = o["ext"][i] if i < len(o["ext"]) else 1, pc.pop(i)
-                g = self.own_geo(o, new_shape=True)
-                g["parts"].pop(i)
-                if i < len(o["ext"]):
-                    o["ext"].pop(i)
-                o["pcfg"] = pc
+                # its holes, modifiers... go along; one that also reaches another part, or none, stays there as well
+                solid = [n for n, q in enumerate(parts) if q.get("type", "normal_part") == "normal_part"]
+                boxes = [self._local_box(parts[n]) for n in solid]
+                to = [[n] if n in solid else [solid[x] for x in self._reach(q, boxes)] for n, q in enumerate(parts)]
+                vols = [*zip(parts, o["ext"] + [1] * (len(parts) - len(o["ext"])), self.pcfg(o))]
+                mine = [vols[i]] + [v for n, v in enumerate(vols) if n != i and i in to[n]]
+                left = [v for n, v in enumerate(vols) if to[n] != [i]]
+                self.own_geo(o, new_shape=True)["parts"] = [dict(q) for q, _, _ in left]
+                o["ext"], o["pcfg"] = [e for _, e, _ in left], [c for _, _, c in left]
                 gid = "s" + uuid.uuid4().hex[:10]
-                self._put_geo(gid, {"name": p["name"], "parts": [dict(p)]})
-                no = self._copy(o, gid, p["name"], [e], [c])
+                self._put_geo(gid, {"name": p["name"], "parts": [dict(q) for q, _, _ in mine]})
+                no = self._copy(o, gid, p["name"], [e for _, e, _ in mine], [c for _, _, c in mine])
                 if stood and not o.get("role"):  # what stood on the part that left comes down
                     self.drop(o)
                 if r.get("into"):
@@ -2507,19 +2518,10 @@ class Session:
                 else:  # a modifier, negative volume... goes to every piece it reaches, else to the largest
                     i0 = self.st["objects"].index(o)
                     self.st["objects"].remove(o)
-                    box = lambda p: [f(v[j] for v in p["verts"]) for j in range(3) for f in (min, max)]
                     size = lambda q: (q[1] - q[0]) * (q[3] - q[2]) * (q[5] - q[4])
-                    boxes = [box(p) for p, _, _ in solid]
+                    boxes = [self._local_box(p) for p, _, _ in solid]
                     largest = max(range(len(solid)), key=lambda n: size(boxes[n]))
-                    goes = []
-                    for p, _, _ in other:
-                        q = box(p)
-                        hit = [
-                            n
-                            for n, b in enumerate(boxes)
-                            if all(q[j] < b[j + 1] and b[j] < q[j + 1] for j in (0, 2, 4))
-                        ]
-                        goes.append(hit or [largest])
+                    goes = [self._reach(p, boxes) or [largest] for p, _, _ in other]
                     for n, (p, e, c) in enumerate(solid):
                         mine = [(p, e, c)] + [x for x, to in zip(other, goes) if n in to]
                         gid = "s" + uuid.uuid4().hex[:10]

@@ -438,7 +438,8 @@ TOOLS = {
     ),
     "detach_part": (
         "Take a solid part out of its object: it becomes its own object (same place, dropped to the bed), or with "
-        "'into' a part of another object (stays where it is in the world).",
+        "'into' a part of another object (stays where it is in the world). Modifiers and negative volumes go with "
+        "every part they reach.",
         {"object": OBJ, "part": {"type": ["integer", "string"]}, "into": OBJ},
         lambda a: op(op="extract_part", id=a["object"], part=a["part"], into=a.get("into")),
     ),
