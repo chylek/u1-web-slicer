@@ -31,7 +31,8 @@ description: Modules, state and persistence, operations and the HTTP API of U1 W
 - `history.db`: SQLite table of state snapshots for undo/redo (depth 2000). Snapshots are small because geometry
   is referenced, not copied.
 - Every file is written whole or not at all. When `state.json` can't be read, the session starts from the newest undo
-  step that can; steps whose files are damaged are skipped.
+  step that can; steps whose files are damaged are skipped. A damaged `history.db` is kept as `history.db.damaged` and the
+  undo steps start anew.
 - `blobs/`: immutable geometry. `s-<shape>.pkl` holds a mesh once; `g-<gid>.pkl` holds part names and paint for a
   geometry id. Any edit to parts, paint or names produces a new gid (copy-on-write); unreferenced blobs are
   garbage-collected at start-up. `c-<hash>.json` are project config versions.
@@ -40,7 +41,8 @@ description: Modules, state and persistence, operations and the HTTP API of U1 W
 - `checkout/`: single-object 3MF exports locked for external editing (MCP `checkout_object`). The locks are in
   `state.json` but not part of undo, like the last object number: `oN` is never used for a second object.
 
-Only the geometry of the current scene is kept in memory; undo reads the rest from `blobs/`.
+Only the geometry of the current scene and the meshes of the last 20 steps are kept in memory; undo reads the rest from
+`blobs/`.
 
 Slicing jobs live in `U1WEB_DATA/<job id>/` (`in.3mf`, `plate_1.gcode`, `result.json`, preview, thumbnail).
 After each slice only the 50 newest and those of the current result are kept. Folders without the marker file
