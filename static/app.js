@@ -3979,12 +3979,18 @@ function showSlicing() {
   sliceTimer = setInterval(tick, 800);
 }
 $('slice').onclick = async () => {
-  if (slicing()) return postJ('/api/slice_abort'); // second tap = abort
+  if (slicing()) {
+    // second tap = abort, also when our request still waits for the edits below
+    asked = false;
+    showSlicing();
+    return postJ('/api/slice_abort');
+  }
   closePreview();
   closePaint();
   asked = true;
   showSlicing();
   await edited(); // a value typed or a stroke painted just before the tap belongs to this slice
+  if (!slicing()) return; // aborted meanwhile
   const had = latest.result?.job,
     d = await busy(req('/api/slice', {method: 'POST', body: '{}'}));
   asked = false;
