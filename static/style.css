@@ -827,6 +827,7 @@ input[type='range'] {
 }
 .mhead b {
   flex: 1;
+  overflow-wrap: anywhere;
 }
 #mbody {
   overflow: auto;
