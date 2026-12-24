@@ -425,7 +425,8 @@ function parseMix(s) {
     })
     .filter((m) => m.en && m.ids.every(Boolean));
 }
-const mixLabel = (m) => `${m.ids.join('+')} · ${m.grad ? `${m.grad[0]}→${m.grad[1]} % up` : m.weights.join('/')} %`;
+const mixLabel = (m) =>
+  `${m.ids.join('+')} · ${m.grad ? `${m.grad[0]}→${m.grad[1]} % up` : `${m.weights.join('/')} %`}`;
 const fname = (n) => {
   const m = mix[n - nPhys() - 1];
   return n <= nPhys() ? S.filaments[n - 1].type : m ? mixLabel(m) : 'no longer there';
@@ -939,7 +940,7 @@ $('views').onclick = (e) => {
 
     if (overhangs)
       toast(
-        `White body, red = overhang below ${ovhAngle()}° from horizontal (support_threshold_angle) — orbit under the bed to see it`
+        `White body, red = overhang below ${ovhAngle()}° from horizontal (Print › Support › Threshold angle) — look from below to see it`
       );
     return;
   }
@@ -985,8 +986,8 @@ function showWipe(at) {
     w.userData.at = [x, y];
   });
   const [x, y] = at ? [at.x, at.y] : wipeXY(curPlate - 1);
-  put($('wx'), Math.round(x));
-  put($('wy'), Math.round(y));
+  put($('wx'), +x.toFixed(1));
+  put($('wy'), +y.toFixed(1));
 }
 let wipeOf = 1; // the plate a typed position is for: tapping another one ends the typing after the switch
 for (const id of ['wx', 'wy']) {

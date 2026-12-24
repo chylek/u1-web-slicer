@@ -276,7 +276,7 @@ def slice_plate(p):
                 if ov
                 else f"The prime tower stands on {', '.join(on)} — move the tower or use Arrange"
                 if on
-                else "Toolpaths collide (often the wipe tower) — move the tower or use Arrange"
+                else "Toolpaths collide (often the prime tower) — move the tower or use Arrange"
             )
             res["error"] = f"{why}. ({res['error']})"
     return res, g

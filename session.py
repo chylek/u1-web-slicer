@@ -1904,7 +1904,7 @@ class Session:
         "dup": "duplicate",
         "del": "delete",
         "arrange": "arrange",
-        "set_wipe": "wipe tower",
+        "set_wipe": "prime tower",
         "set_global": "print settings",
         "mix_add": "add mix",
         "mix_del": "remove mix",
@@ -2324,7 +2324,7 @@ class Session:
                     (b["y0"] + b["y1"]) / 2 if y is None else self._num(y, "y"),
                 )
                 full = self.place_free(o) if x is None and y is None else None
-                msg = f"added {o['id']}" + (f"; {full}" if full else "")
+                msg = f"{o['name']} added" + (f"; {full}" if full else "")
                 out["id"] = o["id"]
             elif k == "add_part":  # modifier / negative volume / support blocker|enforcer / extra part inside an object
                 kinds = {
@@ -2683,7 +2683,7 @@ class Session:
                 if r.get("gradient"):
                     this = f"The fade of filament {out['id']} "
                     note += "".join(f"; {x}" for x in self.flat_fades() if x.startswith(this))
-                msg = f"mix = filament {out['id']}{note}"
+                msg = f"mix added as filament {out['id']}{note}"
             elif k == "mix_del":  # parts/paint on the removed mix fall back to its main component
                 n = len(self.st["filaments"])
                 rows = self.mix_rows()
@@ -2702,10 +2702,10 @@ class Session:
                 fw = self.fix_wipe()
                 if fw == "conflict":
                     msg = (f"{msg}; " if msg else "") + (
-                        "wipe tower doesn't fit — placed in the corner, it overlaps objects"
+                        "the prime tower doesn't fit — placed in the corner, it overlaps objects"
                     )
                 elif fw and not msg:
-                    msg = "wipe tower placed clear of objects"
+                    msg = "prime tower moved clear of the objects"
             self._commit()
             return {"ok": True, "rev": self.rev, "msg": msg, "off_bed": self.off_bed(), **out}
 

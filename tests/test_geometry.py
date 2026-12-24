@@ -176,7 +176,7 @@ def test_tower_warning_comes_once_and_beside_the_answer(new_session):
     r = s.op({"op": "add_part", "id": "o1", "kind": "modifier", "ext": 2})
     assert r["msg"].startswith("Modifier added") and "doesn't fit" in r["msg"] and r["part"] == 1
     r = s.op({"op": "mix_add", "a": 1, "b": 2})
-    assert r["msg"] == "mix = filament 5" and r["id"] == 5
+    assert r["msg"] == "mix added as filament 5" and r["id"] == 5
 
 
 def test_state_from_before_keeps_the_measured_tower(new_session):

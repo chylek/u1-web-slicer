@@ -898,6 +898,7 @@ input[type='range'] {
   z-index: 11;
   box-shadow: 0 8px 30px rgba(0, 0, 0, 0.4);
   white-space: pre-line; /* one message per line */
+  overflow-wrap: anywhere; /* file names have no spaces */
 }
 #toast.err {
   background: #4a2420;
@@ -1034,6 +1035,10 @@ input[type='range'] {
 }
 .frm select {
   text-align: left;
+}
+.frm input[type='checkbox'] {
+  width: 22px;
+  height: 22px;
 }
 .frm input::placeholder {
   color: #6d747b;
@@ -1176,6 +1181,7 @@ details.pg .frm {
   flex-wrap: wrap;
 }
 .frm code {
+  overflow-wrap: anywhere; /* long keys must not run under the field */
   font-size: 10.5px;
   color: #6d747b;
   font-family: ui-monospace, monospace;
