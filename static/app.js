@@ -2509,14 +2509,17 @@ function objectModal(o) {
     P.map(typed).forEach((v, i) => v !== null && (e['xyz'[i]] = v));
     if (any(R.map(typed))) e.rot = R.map(typed);
     if (any(K.map(typed))) e.scale = K.map((n, i) => typed(n) && typed(n) * Math.sign(o.group.scale.toArray()[i])); // mirrored stays mirrored
+    let said; // e.g. no free space on that plate
     if (+PL.value !== plate) {
-      if (!(await op({op: 'set_plate', id, plate: +PL.value}))) return;
+      const r = await op({op: 'set_plate', id, plate: +PL.value});
+      if (!r) return;
+      if (!('x' in e || 'y' in e)) said = r.msg;
       setPlate((plate = +PL.value));
     }
     const r = Object.keys(e).length ? await op({op: 'set_object', id, ...e}) : {};
     if (r) {
       closeModal();
-      toast(r.msg || 'Saved');
+      toast([said, r.msg].filter(Boolean).join('; ') || 'Saved');
     }
   };
   modal(o.name, box, [reset, ok]);
