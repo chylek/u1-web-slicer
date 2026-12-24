@@ -1649,8 +1649,8 @@ async function filamentModal(i) {
       })
     );
   ps.onchange = () => {
-    const p = FILPRESETS[ps.value];
-    if (p) for (const [k] of FILFIELDS) inp[k].value = val(p[k]?.[0]);
+    const p = FILPRESETS[ps.value]; // none: back to the project's own
+    for (const [k] of FILFIELDS) inp[k].value = val(p ? p[k]?.[0] : cur[k]);
   };
   const foot = [],
     save = el('button', 'btn2', 'Save as my preset…'),
@@ -2065,6 +2065,8 @@ function settingsForm(values, base, save) {
         }
         row.append(info, lab, ctl.el, el('div', 'tip', o.tip || 'No description in Orca.'));
         row.addEventListener('change', () => (base ? marks() : commit(r)));
+        // typed and put back to what it was: no change event, but the server may have another value by now
+        if (!base) row.addEventListener('focusout', () => !r.busy && ctl.read() === r.was && show(r));
         grp.append(row);
         rows.push(r);
         mine.push(r);
