@@ -891,7 +891,7 @@ input[type='range'] {
   left: 50%;
   transform: translateX(-50%);
   width: max-content; /* left: 50% would leave it only half of the screen */
-  max-width: min(88vw, 100vw - 148px); /* beside the rail: errors name its buttons, e.g. Arrange */
+  max-width: min(88vw, 100vw - 148px, 600px); /* beside the rail and the Slice button: errors name them */
   padding: 10px 16px;
   border-radius: 12px;
   background: #2b2f35;
@@ -991,10 +991,20 @@ input[type='range'] {
   cursor: grab;
 }
 #prevbar .pv1 {
-  flex-wrap: wrap; /* label on its own line: the two toggles fill the row on a phone */
+  flex-wrap: wrap; /* label and x on the first line: the two toggles fill the second one on a phone */
+}
+#prevbar .grow {
+  display: none;
 }
 #pvLayer {
-  width: 100%;
+  flex: 1 0 calc(100% - 52px); /* the x and its gap */
+}
+#pvMode {
+  order: 1;
+  margin-left: auto;
+}
+#pvRangeMode {
+  order: 1;
 }
 .dual.one #pvLo {
   display: none;
@@ -1316,6 +1326,22 @@ body.paint #views {
 #sheet[data-state='full'] ~ #prevbar,
 #sheet[data-state='full'] ~ #paintbar {
   display: none;
+}
+@media (max-height: 500px) {
+  /* a phone on its side: the panels must leave some of the model to see */
+  #sheet[data-state='peek'] {
+    height: calc(100px + var(--safe));
+  }
+  #pvLayer {
+    flex: 1;
+  }
+  #pvClose {
+    order: 1;
+  }
+  #modal img.cam {
+    max-height: 40vh; /* the status below it, too */
+    object-fit: contain;
+  }
 }
 @media (min-width: 900px) and (min-height: 560px) and (pointer: fine) {
   #paintbar {
