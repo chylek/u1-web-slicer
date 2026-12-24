@@ -3653,11 +3653,20 @@ const postJ = (url, o) => call(url, {method: 'POST', body: JSON.stringify(o || {
 let lastEdit = Promise.resolve(); // edits go out one after another: of two quick taps the second must not arrive first
 const edited = () => Promise.race([lastEdit, new Promise((r) => setTimeout(r, 10000))]); // one stuck on a dead connection must not hold up the rest
 const edit = (url, o) => (lastEdit = edited().then(() => postJ(url, o)));
+// volumes, plates and mixes are removed by their number: until the list is redrawn a second tap on a bin would hit the next one
+let removing = false;
 // resolves when the change is on the screen, so callers can read S and objs right away
 async function op(body) {
-  const r = await edit('/api/op', body);
-  if (r?.rev) await seen(r.rev);
-  return r;
+  const bin = ['del_part', 'del_plate', 'mix_del'].includes(body.op);
+  if (bin && removing) return null;
+  removing ||= bin;
+  try {
+    const r = await edit('/api/op', body);
+    if (r?.rev) await seen(r.rev);
+    return r;
+  } finally {
+    if (bin) removing = false;
+  }
 }
 async function seen(rev) {
   // the push normally comes before the reply; if it doesn't come at all (dead event stream), fetch the state
