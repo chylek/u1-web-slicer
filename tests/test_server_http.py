@@ -192,7 +192,11 @@ def test_orca_names_the_bad_setting(srv):
     )
     assert "(sparse_infill_density): 150% not in range [0,100]" in srv.ok("/api/slice", {})["error"]
     srv.plan.write_text("say [error] got error when validate: Layer height cannot exceed nozzle diameter.\nfail")
-    assert "Layer height cannot exceed nozzle diameter." in srv.ok("/api/slice", {})["error"]
+    why = "Layer height cannot exceed nozzle diameter."
+    assert srv.ok("/api/slice", {})["error"] == why  # without Orca's "some incorrect slicing parameters"
+    srv.ok("/api/op", {"op": "add_plate"})
+    srv.box(2)
+    assert srv.ok("/api/slice", {})["error"] == f"plate 1 + 2: {why}"  # said once
 
 
 def test_objects_in_each_others_way_are_named_without_orcas_log(srv):

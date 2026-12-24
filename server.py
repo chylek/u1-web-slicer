@@ -126,7 +126,7 @@ def stop_slice():
 
 
 def orca_reason(lines):
-    """the line of Orca's log that says what is wrong"""
+    """what is wrong with the settings, from Orca's log ("": it does not say)"""
     lines = [ln.strip() for ln in lines]
     for i, ln in enumerate(lines):
         if ln.startswith("Param values in 3mf/config error"):  # then one line per setting: "key: 150% not in range ..."
@@ -140,8 +140,7 @@ def orca_reason(lines):
                 return "; ".join(bad)
         if "got error when validate: " in ln:
             return ln.split("got error when validate: ", 1)[1]
-    log = [ln for ln in lines if "error" in ln.lower()]
-    return log[-1][-200:] if log else ""
+    return ""
 
 
 def job_file(x, name="plate_1.gcode"):
@@ -252,8 +251,10 @@ def slice_plate(p):
         if warn:
             res["warning"] = " · ".join(warn)
     else:
-        log = orca_reason([*(d / "orca.err").read_text(errors="replace").splitlines(), *lines])
-        res.update(ok=False, error=(err or "slicing failed").strip() + (" | " + log if log else ""))
+        log = [*(d / "orca.err").read_text(errors="replace").splitlines(), *lines]
+        last = [ln.strip()[-200:] for ln in log if "error" in ln.lower()][-1:]
+        # Orca's own text for wrong settings only says that there are some
+        res.update(ok=False, error=orca_reason(log) or " | ".join([(err or "slicing failed").strip(), *last]))
         try:  # Orca's real reason sits in result.json's per-plate warning_message, not in error_string
             why = [x.get("warning_message") for x in json.loads(rj.read_text()).get("sliced_plates", [])]
         except (OSError, ValueError):
@@ -495,9 +496,14 @@ def _do_slice(only=None):
     }
     if any(x.get("tower_g") for x in ok):  # every plate has its own tower: add them up
         total["tower_g"] = round(sum(x.get("tower_g") or 0 for x in ok), 1)
-    errs = [f"plate {x['plate']}: {x['error']}" if len(plates) > 1 else x["error"] for x in plates if not x.get("ok")]
-    if errs:
-        total["error"] = " · ".join(errs)
+    errs = {}
+    for x in plates:
+        if not x.get("ok"):
+            errs.setdefault(x["error"], []).append(str(x["plate"]))
+    if errs:  # the same on every plate (a print setting) is said once
+        total["error"] = " · ".join(
+            f"plate {' + '.join(p)}: {why}" if len(plates) > 1 else why for why, p in errs.items()
+        )
     warns = ([conv] if foreign else []) + [
         f"plate {x['plate']}: {x['warning']}" if len(plates) > 1 else x["warning"] for x in plates if x.get("warning")
     ]

@@ -10,6 +10,7 @@ const el = (tag, cls, txt) => {
   if (txt != null) e.textContent = txt;
   return e;
 };
+const count = (n, what) => `${n} ${what}${n === 1 ? '' : 's'}`; // "1 object", "2 objects"
 // names, colours and types come out of project files: they go in as text, never as innerHTML
 const two = (e, txt, small) => e.replaceChildren(String(txt), el('small', '', small));
 const swatch = (colour, txt) => {
@@ -471,7 +472,7 @@ function summary() {
   $('sumTitle').textContent = projName || 'New project';
   const p = objs.reduce((a, o) => a + o.parts.length, 0);
   $('sumSub').textContent =
-    `${objs.length} objects · ${p} parts · ${nPhys()} filaments${mix.length ? ` + ${mix.length} mix` : ''}`;
+    `${count(objs.length, 'object')} · ${count(p, 'part')} · ${count(nPhys(), 'filament')}${mix.length ? ` + ${mix.length} mix` : ''}`;
 }
 // foot = buttons under the scrolling body; partOf = id of the object whose part numbers the dialog refers to
 let modalPart = null;
@@ -1205,11 +1206,7 @@ function objList() {
     const on = objs.filter((o) => o.plate === p);
     if (n > 1) {
       const h = el('div', 'plh' + (p === curPlate ? ' on' : ''));
-      h.append(
-        el('b', '', `Plate ${p}`),
-        el('small', 'mut', `${on.length} object${on.length === 1 ? '' : 's'}`),
-        el('span', 'grow')
-      );
+      h.append(el('b', '', `Plate ${p}`), el('small', 'mut', count(on.length, 'object')), el('span', 'grow'));
       const ar = el('button', 'ibtn');
       ar.innerHTML = `<span class="ic">${icon('grid')}</span>`;
       ar.title = 'Arrange this plate';
@@ -1224,7 +1221,7 @@ function objList() {
       dl.title = 'Delete plate (and its objects)';
       dl.onclick = async (e) => {
         e.stopPropagation();
-        if (on.length && !confirm(`Delete plate ${p} with ${on.length} object(s)?`)) return;
+        if (on.length && !confirm(`Delete plate ${p} with ${count(on.length, 'object')}?`)) return;
         const cur = curPlate,
           r = await op({op: 'del_plate', plate: p});
         if (!r) return;
@@ -1575,7 +1572,7 @@ async function colourMapDialog(source) {
     from.style.background = t.colour;
     from.style.color = ink(t.colour);
     const info = el('span', 'n');
-    two(info, t.colour, [t.parts && t.parts + ' parts', t.painted && 'painted'].filter(Boolean).join(' · '));
+    two(info, t.colour, [t.parts && count(t.parts, 'part'), t.painted && 'painted'].filter(Boolean).join(' · '));
     const to = el('span', 'tile'),
       lab = el('span', 'n'),
       de = el('span', 'de');
@@ -2086,7 +2083,8 @@ function settingsForm(values, base, save) {
           info = el('button', 'info', 'i'),
           r = {k, ctl, el: row, adv: o.adv, q: [o.label, k, pg.name, gr.name].join(' ').toLowerCase(), busy: 0};
         row.dataset.k = k;
-        meta.append(el('span', 'badge ' + (o.adv ? 'adv' : 'basic'), o.adv ? 'Advanced' : 'Basic'), el('code', '', k));
+        meta.append(el('span', 'badge ' + (o.adv ? 'adv' : 'basic'), o.adv ? 'Advanced' : 'Basic'), el('code'));
+        meta.lastChild.innerHTML = k.replaceAll('_', '_<wbr>'); // a long key breaks between its words
         info.type = 'button';
         info.title = 'Help';
         info.onclick = (e) => {
@@ -3751,12 +3749,9 @@ $('add').onchange = async (e) => {
   if (r.ignored?.length) {
     // a zip with other stuff in it: say what was skipped
     const intro = r.ok
-      ? `Added ${r.added} object${r.added === 1 ? '' : 's'}${r.folder ? ` (files saved in ${r.folder})` : ''}. These were skipped:`
+      ? `Added ${count(r.added, 'object')}${r.folder ? ` (files saved in ${r.folder})` : ''}. These were skipped:`
       : r.error + '. Skipped:';
-    modal(
-      `Skipped ${r.ignored.length} file${r.ignored.length === 1 ? '' : 's'}`,
-      notes([intro, ...(r.warnings || [])], r.ignored)
-    );
+    modal(`Skipped ${count(r.ignored.length, 'file')}`, notes([intro, ...(r.warnings || [])], r.ignored));
   } else if (r.warnings?.length) modal('Not everything was kept', notes([], r.warnings));
 };
 // lines of text and a list below: skipped files {file, why} or plain messages

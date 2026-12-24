@@ -2190,7 +2190,7 @@ class Session:
                 new = {i: self._option_id(opt) for i, opt in opts.items()}
                 self._remap(self.st["objects"], lambda e: new.get(e, e if e <= old else 1))
                 flat = [str(i) for i in faded & {*new} if not opts[i].get("gradient")]
-                msg = f"colours mapped: {len(r['map'])} model colours -> {n} filaments" + (
+                msg = f"colours mapped: {len(r['map'])} model colours → {n} filaments" + (
                     f" + {len(self.mixes())} mixes" if self.mixes() else ""
                 )
                 msg += f"; the colour fade of filament {', '.join(flat)} became one flat colour" if flat else ""
@@ -2273,7 +2273,7 @@ class Session:
                 if a not in self.used_ids(objs):
                     raise ValueError(f"filament {a} is not used" + (" by this object" if r.get("id") else ""))
                 self._remap(objs, lambda e: b if e == a else e, settings=False)
-                msg = f"colour {a} -> {b}"
+                msg = f"colour {a} → {b}"
             elif k == "set_ext":
                 o = self.obj(r["id"])
                 e = self._filament(r["ext"])
@@ -2628,7 +2628,7 @@ class Session:
                         o["plate"] -= 1
                 self.st["plates"] = n_ - 1
                 self._renumber_wipe([q for q in range(1, n_ + 1) if q != p])
-                msg = f"plate {p} deleted" + (f" with {len(gone)} objects" if gone else "")
+                msg = f"plate {p} deleted" + (f" with {len(gone)} object{'s' * (len(gone) > 1)}" if gone else "")
             elif k == "set_wipe":
                 p, b, x, y = self._plate(r.get("plate"), default=1), self.st["bed"], *(self._num(r[a], a) for a in "xy")
                 f = self.tower(p) or self.st["wipe"]["fp"]
