@@ -428,14 +428,13 @@ def do_slice(only=None):
     return fut.result()
 
 
-def prepare(p):
-    """what has to be right before plate p can be sliced; ValueError when it isn't. -> what was joined, as messages"""
+def check_plate(p):
+    """what has to be right before plate p can be sliced; ValueError when it isn't"""
     if bad := S.unprintable(p):
         raise ValueError("; ".join(f"{name} {why}" for name, why in bad))
     if many := S.too_many(p):
         raise ValueError("; ".join(many) + " — the U1 has 4: use Map colours, or choose one of filament 1 to 4")
     S.flat_fades(p)  # finds a layer height of 0
-    return S.op({"op": "merge_floating", "plates": [p]})["merged"]
 
 
 def _do_slice(only=None):
@@ -452,11 +451,21 @@ def _do_slice(only=None):
     with S.lock:
         for p in todo:
             try:
-                merged += prepare(p)
+                check_plate(p)
             except ValueError as e:
                 bad[p] = str(e)
+        good = [p for p in todo if p not in bad]
+        merge = lambda plates: S.op({"op": "merge_floating", "plates": plates})["merged"]
+        try:
+            merged = merge(good)  # one undo step for all plates
+        except ValueError:  # not possible on one of them: plate by plate
+            for p in good:
+                try:
+                    merged += merge([p])
+                except ValueError as e:
+                    bad[p] = str(e)
         if len(bad) == len(todo):
-            why = "; ".join(f"plate {p}: {w}" if S.nplates() > 1 else w for p, w in bad.items())
+            why = "; ".join(f"plate {p}: {w}" if S.nplates() > 1 else w for p, w in sorted(bad.items()))
             # the next slice finds a U1 project and wouldn't tell
             raise ValueError(why + (f". The project was {conv}" if foreign else ""))
         done = fresh_plates()  # plate -> entry; the ones sliced before stay in the result

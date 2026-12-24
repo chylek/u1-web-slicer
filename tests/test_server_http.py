@@ -58,6 +58,22 @@ def test_a_plate_that_cannot_be_sliced_does_not_stop_the_others(srv):
     assert [x["ok"] for x in r["plates"]] == [True, True, False, False]
 
 
+def test_one_undo_takes_back_what_a_slice_joined_on_all_plates(srv):
+    """the page says "Undo, then Drop onto the bed": one undo brought back the hat of the last plate only"""
+    for p in (1, 2, 3):
+        srv.ok("/api/op", {"op": "add_primitive", "plate": p, "name": f"Box{p}", "size": [20, 20, 10]})
+    for p in (1, 2):
+        hat = srv.ok("/api/op", {"op": "add_primitive", "plate": p, "name": f"Hat{p}", "size": [5, 5, 5]})["id"]
+        m = srv.S.obj(f"o{p}")["m"]
+        srv.ok("/api/op", {"op": "move", "id": hat, "m": [*m[:11], 9]})
+    assert len(srv.ok("/api/slice", {})["merged"]) == 2 and len(srv.S.st["objects"]) == 3
+    srv.ok("/api/undo", {})
+    assert len(srv.S.st["objects"]) == 5
+    srv.ok("/api/op", {"op": "set_object", "id": "o3", "z": 5})  # a plate that can't be sliced doesn't stop the others
+    r = srv.ok("/api/slice", {})
+    assert len(r["merged"]) == 2 and [x["ok"] for x in r["plates"]] == [True, True, False]
+
+
 def test_second_slice_request_joins_the_running_one(srv):
     srv.box()
     srv.plan.write_text("sleep 0.6")
