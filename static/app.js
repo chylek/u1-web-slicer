@@ -3627,7 +3627,8 @@ async function call(url, opt) {
 }
 const postJ = (url, o) => call(url, {method: 'POST', body: JSON.stringify(o || {})});
 let lastEdit = Promise.resolve(); // edits go out one after another: of two quick taps the second must not arrive first
-const edit = (url, o) => (lastEdit = lastEdit.then(() => postJ(url, o)));
+const edited = () => Promise.race([lastEdit, new Promise((r) => setTimeout(r, 10000))]); // one stuck on a dead connection must not hold up the rest
+const edit = (url, o) => (lastEdit = edited().then(() => postJ(url, o)));
 // resolves when the change is on the screen, so callers can read S and objs right away
 async function op(body) {
   const r = await edit('/api/op', body);
@@ -3960,7 +3961,7 @@ $('slice').onclick = async () => {
   closePaint();
   asked = true;
   showSlicing();
-  await lastEdit; // a value typed or a stroke painted just before the tap belongs to this slice
+  await edited(); // a value typed or a stroke painted just before the tap belongs to this slice
   const had = latest.result?.job,
     d = await busy(req('/api/slice', {method: 'POST', body: '{}'}));
   asked = false;
@@ -4012,11 +4013,10 @@ addEventListener('keydown', (e) => {
 });
 
 // live updates: browser, MCP and other tabs all edit the same session
-let es,
-  beat = 0; // the last named ping (one every 15 s); 0 = this server sends none
+let es, beat; // beat: the last ping (one every 15 s) or the start of the stream
 function connect() {
   es?.close();
-  beat = 0;
+  beat = Date.now();
   es = new EventSource('/api/events');
   es.addEventListener('state', (e) => apply(JSON.parse(e.data)));
   es.addEventListener('ping', () => (beat = Date.now()));
@@ -4033,4 +4033,4 @@ document.addEventListener('visibilitychange', () => {
   else if (Date.now() - hidden > 20000) connect();
 });
 addEventListener('online', connect);
-setInterval(() => beat && Date.now() - beat > 40000 && connect(), 10000);
+setInterval(() => Date.now() - beat > 40000 && connect(), 10000);
