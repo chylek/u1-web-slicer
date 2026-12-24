@@ -703,6 +703,8 @@ class H(BaseHTTPRequestHandler):
             res = add_files([(body, n)], n, q.get("plate", [1])[0])
             return self._json(res, 200 if res["ok"] else 400)
         r = json.loads(body or b"{}")
+        if b"\\ud" in body.lower():  # half an emoji, from a cut-off name: neither the history nor a file can hold it
+            r = json.loads(json.dumps(r, ensure_ascii=False).encode(errors="replace"))
         if u.path == "/api/open":
             p = self._art(r["path"], (".3mf",))
             warn = replace_project(lambda: S.open(p.read_bytes(), p.name, str(p.relative_to(ART))))

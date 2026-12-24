@@ -255,6 +255,14 @@ def test_zip_entries_with_the_same_clean_name_are_both_added(srv):
     assert sorted(round(srv.S.bbox(o)[5]) for o in srv.S.st["objects"]) == [10, 20]
 
 
+def test_half_an_emoji_in_a_name(srv):
+    i = srv.box()["id"]
+    name = lambda n: srv.ok("/api/op", {"op": "set_object", "id": i, "name": n})
+    name("cut \ud83d")
+    name("whole \U0001f431")  # this and every other edit of the object failed: its old name goes into the history
+    assert srv.ok("/api/state")["objects"][0]["name"] == "whole \U0001f431"
+
+
 def test_dangling_link_does_not_break_the_file_list(srv, project):
     d = srv.mod.ART / "a"
     d.mkdir()
