@@ -1163,7 +1163,8 @@ function chip(n, onPick, multi, partOf) {
   return c;
 }
 function pickFilament(cur, onPick, partOf) {
-  const g = el('div', 'grid');
+  const g = el('div', 'grid'),
+    shownMix = S.mix;
   for (let i = 1; i <= nPhys() + mix.length; i++) {
     const b = el('button', cur === i ? 'on' : '');
     b.style.background = chipBg(i);
@@ -1171,6 +1172,10 @@ function pickFilament(cur, onPick, partOf) {
     if (i > nPhys()) b.style.textShadow = '0 1px 2px #000';
     two(b, i, fname(i));
     b.onclick = () => {
+      if (S.mix !== shownMix) {
+        toast('The mixed colours have changed, pick again', true); // their numbers may mean others now
+        return pickFilament(cur, onPick, partOf);
+      }
       onPick(i);
       closeModal();
     };
@@ -2405,6 +2410,7 @@ function objectModal(o) {
   RL.onchange = async () => {
     const r = await op({op: 'set_role', id, role: RL.value || null});
     if (r) toast(r.msg);
+    else RL.value = byId(id)?.role || '';
   };
   {
     const r = el('label', 'frm');
