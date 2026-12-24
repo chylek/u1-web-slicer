@@ -138,6 +138,33 @@ button:disabled {
     display: none; /* no room for more than a letter; the sheet shows the name */
   }
 }
+#modeSeg .old::after {
+  content: ' (old)';
+}
+@media (max-width: 400px) {
+  #top .pill {
+    flex: none;
+    padding: 0 7px;
+  }
+  #top .pill .sm,
+  #modeSeg .old::after {
+    display: none; /* the result panel says "Old slice" too */
+  }
+  #modeSeg button {
+    padding: 0 4px !important;
+  }
+}
+@media (max-width: 359px) {
+  #top {
+    gap: 0;
+  }
+  #top .ibtn {
+    width: 32px;
+  }
+  #modeSeg button {
+    font-size: 11px !important;
+  }
+}
 .ibtn {
   width: 44px;
   height: 44px;

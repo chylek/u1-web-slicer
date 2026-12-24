@@ -733,7 +733,7 @@ async function apply(st = latest) {
   else loadProfiles();
   // last slice result
   $('modeSeg').lastElementChild.disabled = !st.result?.ok;
-  $('modeSeg').lastElementChild.textContent = st.result?.stale ? 'Layers (old)' : 'Layers';
+  $('modeSeg').lastElementChild.classList.toggle('old', !!st.result?.stale); // reads "Layers (old)"
   if (st.result) showResult(st.result);
   else {
     $('result').hidden = true;
