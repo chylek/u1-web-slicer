@@ -1327,16 +1327,19 @@ body.paint #views {
 #sheet[data-state='full'] ~ #paintbar {
   display: none;
 }
-@media (max-height: 500px) {
-  /* a phone on its side: the panels must leave some of the model to see */
-  #sheet[data-state='peek'] {
-    height: calc(100px + var(--safe));
-  }
+@media (min-width: 600px) {
+  /* one line is enough for the layer bar */
   #pvLayer {
     flex: 1;
   }
   #pvClose {
     order: 1;
+  }
+}
+@media (max-height: 500px) {
+  /* a phone on its side: the panels must leave some of the model to see */
+  #sheet[data-state='peek'] {
+    height: calc(100px + var(--safe));
   }
   #modal img.cam {
     max-height: 40vh; /* the status below it, too */
