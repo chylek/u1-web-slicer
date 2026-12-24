@@ -2200,11 +2200,12 @@ function profilesCard() {
   }
   sel.onchange = async () => {
     const p = PROFS.global.find((q) => q.name === sel.value);
-    if (!p) return;
+    if (!p) return profilesCard();
     const mine = Object.entries(S?.my_changes || {});
     if (!mine.length) {
       const r = await op({op: 'apply_profile', kind: 'global', name: p.name, user: !p.builtin});
       if (r) toast(r.msg);
+      else profilesCard();
       return;
     }
     // your own changes ride on top of the new profile unless unticked
