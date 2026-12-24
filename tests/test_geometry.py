@@ -241,6 +241,22 @@ def test_modifier_objects_travel_with_their_object(new_session):
     assert [o.get("role") for o in s.st["objects"]].count("negative_part") == 3
 
 
+def test_copies_of_an_object_have_its_modifier_objects(new_session):
+    s = new_session()
+    s.op({**BOX, "x": 60, "y": 60})
+    s.op({**BOX, "size": [5, 5, 30], "x": 65, "y": 55})
+    s.op({"op": "set_role", "id": "o2", "role": "negative_part"})
+    s.op({**BOX, "x": 100, "y": 60})  # has no hole
+    for arrange in (False, True):
+        s.op({"op": "dup", "id": "o1", "count": 2, "arrange": arrange})
+        boxes = [(s.bbox(o), s.bbox(h)) for h in s.st["objects"] if h.get("role") for o in s._inside(h, s._printed())]
+        assert len(boxes) == (3 if not arrange else 5) and not s.overlaps() and not s.off_bed()
+        assert all(near((h[0] - o[0], h[2] - o[2]), (12.5, 2.5)) for o, h in boxes)
+    assert len(s.st["objects"]) == 11
+    s.op({"op": "dup", "id": "o2", "arrange": False})  # the hole alone
+    assert len(s.st["objects"]) == 12
+
+
 def test_arrange_leaves_room_for_the_tower_of_a_modifier_object(new_session):
     s = new_session()
     for i in range(4):

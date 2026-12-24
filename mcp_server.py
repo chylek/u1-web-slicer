@@ -257,7 +257,8 @@ TOOLS = {
         ),
     ),
     "duplicate_object": (
-        "Make copies of an object (at most 100 at a time), then auto-arrange its plate.",
+        "Make copies of an object (at most 100 at a time; with the modifier and negative objects that act on it), then "
+        "auto-arrange its plate.",
         {"object": OBJ, "count": {"type": "integer", "minimum": 1, "maximum": 100, "default": 1}},
         lambda a: op(op="dup", id=a["object"], count=a.get("count", 1)),
     ),

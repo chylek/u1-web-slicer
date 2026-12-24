@@ -2451,13 +2451,20 @@ class Session:
                 arrange = flag(r, "arrange", True)
                 if not 1 <= n <= 100:
                     raise ValueError(f"1 to 100 copies at a time, not {n}")
-                q = self.bbox(src)
+                q, hosts = self.bbox(src), self._hosts(src)
+                riders = [mo for mo in self.st["objects"] if mo["id"] in hosts]  # its hole objects get copies too
                 for i in range(n):
                     o = self._copy(src, src["gid"], src["name"], src["ext"], self.pcfg(src))
                     if not arrange and not full:  # beside the original, as near as there is room
                         full = self.place_free(o, ((q[0] + q[1]) / 2, (q[2] + q[3]) / 2))
                     if full:
                         self.translate(o, (i + 1) * (q[1] - q[0] + self.gap()))
+                    elif arrange and riders:  # far apart until then: Arrange has to see which hole is whose
+                        self.translate(o, dy=1000 * (i + 1))
+                    b = self.bbox(o)
+                    for mo in riders:
+                        no = self._copy(mo, mo["gid"], mo["name"], mo["ext"], self.pcfg(mo))
+                        self.translate(no, b[0] - q[0], b[2] - q[2])
                 if arrange:
                     self.arrange(src["plate"])
                 msg = full

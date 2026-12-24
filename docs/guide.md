@@ -44,7 +44,7 @@ running slice shows on the Slice button everywhere. When a request fails, a mess
 - **Parts**: modifiers (own settings for a region), negative volumes, support blockers and enforcers. Each part can
   be moved, rotated and scaled on its own.
 - A whole object can also **act as** a modifier, negative volume or support blocker for the objects it overlaps. It then
-  goes along when they are arranged or put on another plate.
+  goes along when they are arranged, copied or put on another plate.
 - An object above the bed that touches another one (a hat on a head) is joined with it when you slice, and the result
   says so; undo takes them apart again. One that touches nothing, lies outside the bed or is too tall is refused with its
   name.
