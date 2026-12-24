@@ -153,15 +153,16 @@ class GeoStore(dict):
     def __missing__(self, gid):
         g = pickle.loads((self.d / f"g-{gid}.pkl").read_bytes())
         sid = g["shape"]
-        if sid not in self.shapes:
+        shape = self.shapes.get(sid)
+        if shape is None:  # list(): /api/geo reads without the lock
             shape = pickle.loads((self.d / f"s-{sid}.pkl").read_bytes())
             for p in shape:  # a step mostly changes one part: the others are the same lists again, not one more copy
                 same = lambda q: q["verts"] == p["verts"] and q["tris"] == p["tris"]
-                if q := next((q for s in self.shapes.values() for q in s if same(q)), None):
+                if q := next((q for s in list(self.shapes.values()) for q in s if same(q)), None):
                     p.update(verts=q["verts"], tris=q["tris"], _k=q["_k"])
                 mesh_key(p)
             self.shapes[sid] = shape
-        parts = [dict(sp, name=n, paint=pa) for sp, n, pa in zip(self.shapes[sid], g["names"], g["paint"])]
+        parts = [dict(sp, name=n, paint=pa) for sp, n, pa in zip(shape, g["names"], g["paint"])]
         geo = {"name": g["name"], "shape": sid, "parts": parts}
         self[gid] = geo
         return geo
@@ -172,10 +173,10 @@ class GeoStore(dict):
         for gid in list(self):
             if gid not in gids:
                 self.pop(gid, None)
-        used = {g.get("shape") for g in self.values()}
-        spare = [sid for sid in self.shapes if sid not in used]
+        used = {g.get("shape") for g in list(self.values())}
+        spare = [sid for sid in list(self.shapes) if sid not in used]
         for sid in spare[: max(0, len(spare) - shapes)]:
-            del self.shapes[sid]
+            self.shapes.pop(sid, None)
 
     def persist(self, gid):
         geo = self[gid]
