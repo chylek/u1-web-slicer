@@ -189,9 +189,10 @@ function gzDraw() {
   }
   if (!p.part) return place(o.group, D.multiply(p.m0));
   // the volume's mesh sits in the object group: local = G⁻¹·D·G
-  p.d = D;
   const pm = gzPart(),
     G = o.group.matrixWorld;
+  if (!pm) return; // volumes were added or removed elsewhere meanwhile
+  p.d = D;
   pm.matrixAutoUpdate = false;
   pm.matrix.copy(G).invert().multiply(D).multiply(G);
   pm.matrixWorldNeedsUpdate = true;
@@ -208,7 +209,7 @@ tc.addEventListener('mouseUp', async () => {
   }
   if (!p || !o) return; // cancelled
   if (p.part) {
-    if (!p.d) return;
+    if (!p.d || !pm) return;
     const P = o.group.parent.matrixWorld; // the server works in plate coordinates
     const r = await op({
       op: 'xform_part',
@@ -231,6 +232,7 @@ function gizmo() {
   const o = selected && GZ && !PM && !PV && !LAY ? selected : null; // hidden while picking a face so the tap reaches the mesh
   if (!o) {
     tc.detach();
+    dot.visible = false; // no mouseUp comes when the object goes away in the middle of a turn
   } else {
     if (!tc.dragging) {
       const pm = gzPart();
