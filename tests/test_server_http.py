@@ -34,6 +34,30 @@ def test_slice_runs_only_the_plates_that_need_it(srv):
     assert srv.S.st["result"] == before
 
 
+def test_a_plate_that_cannot_be_sliced_does_not_stop_the_others(srv):
+    for p in (1, 2, 3, 4):
+        srv.ok("/api/op", {"op": "add_primitive", "plate": p, "name": f"Box{p}"})
+    srv.ok("/api/op", {"op": "set_object", "id": "o2", "x": 900})
+    srv.ok("/api/op", {"op": "set_object", "id": "o3", "z": 5})
+    srv.S.obj("o4")["cfg"]["layer_height"] = "0"  # only a file can bring it
+    r = srv.ok("/api/slice", {})
+    assert [(x["plate"], x["ok"]) for x in r["plates"]] == [(1, True), (2, False), (3, False), (4, False)]
+    assert r["ok"] and r["partial"] and r["job"] == r["plates"][0]["job"] and srv.S.st["result"]["error"] == r["error"]
+    assert r["error"] == (
+        "plate 2: Box2 is outside the bed: move it or use Arrange · plate 3: Floating above the bed: Box3 (5.0 mm) — "
+        "use Drop onto the bed · plate 4: the layer height of Box4 must be more than 0 mm"
+    )
+    again = srv.ok("/api/slice", {})
+    assert again["job"] == r["job"] and again["partial"]  # the good plate keeps its G-code
+    why = "plate 2: Box2 is outside the bed: move it or use Arrange"
+    assert srv("/api/slice", {"plate": 2}) == (400, {"error": why})
+    assert srv("/api/printer/send", {"plate": 2}) == (400, {"error": "plate 2 has no G-code"})
+    assert srv.S.st["result"]["job"] == r["job"]
+    srv.ok("/api/op", {"op": "set_object", "id": "o2", "x": 100})
+    r = srv.ok("/api/slice", {})
+    assert [x["ok"] for x in r["plates"]] == [True, True, False, False]
+
+
 def test_second_slice_request_joins_the_running_one(srv):
     srv.box()
     srv.plan.write_text("sleep 0.6")

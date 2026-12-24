@@ -427,6 +427,16 @@ def do_slice(only=None):
     return fut.result()
 
 
+def prepare(p):
+    """what has to be right before plate p can be sliced; ValueError when it isn't. -> what was joined, as messages"""
+    if bad := S.unprintable(p):
+        raise ValueError("; ".join(f"{name} {why}" for name, why in bad))
+    if many := S.too_many(p):
+        raise ValueError("; ".join(many) + " — the U1 has 4: use Map colours, or choose one of filament 1 to 4")
+    S.flat_fades(p)  # finds a layer height of 0
+    return S.op({"op": "merge_floating", "plates": [p]})["merged"]
+
+
 def _do_slice(only=None):
     """slice the plates that need it; the result keeps one entry per plate + totals.
     Each plate is its own G-code: send and print them one after another."""
@@ -437,17 +447,22 @@ def _do_slice(only=None):
         raise ValueError("nothing to slice — the plates are empty")
     if foreign:  # e.g. a Bambu project: Orca would stop with -51 ("incorrect slicing parameters")
         conv = S.op({"op": "rebase_u1"})["msg"]
+    bad, merged = {}, []  # plate -> why it can't be sliced; the others are sliced all the same
     with S.lock:
-        bad = "; ".join(f"{name} {why}" for p in todo for name, why in S.unprintable(p))
-        if not bad and (many := [x for p in todo for x in S.too_many(p)]):
-            bad = "; ".join(many) + " — the U1 has 4: use Map colours, or choose one of filament 1 to 4"
-        if bad:  # the next slice finds a U1 project and wouldn't tell
-            raise ValueError(bad + (f". The project was {conv}" if foreign else ""))
-        merged = S.op({"op": "merge_floating", "plates": todo})["merged"]
+        for p in todo:
+            try:
+                merged += prepare(p)
+            except ValueError as e:
+                bad[p] = str(e)
+        if len(bad) == len(todo):
+            why = "; ".join(f"plate {p}: {w}" if S.nplates() > 1 else w for p, w in bad.items())
+            # the next slice finds a U1 project and wouldn't tell
+            raise ValueError(why + (f". The project was {conv}" if foreign else ""))
         done = fresh_plates()  # plate -> entry; the ones sliced before stay in the result
         proj, edits = S.st.get("proj"), S.edits
     aborted = {"ok": False, "aborted": True, "error": "Slicing aborted"}
-    todo = [p for p in todo if only or p not in done]
+    todo = [p for p in todo if p not in bad and (only or p not in done)]
+    done |= {p: {"plate": p, "ok": False, "error": why, "seconds": 0} for p, why in bad.items()}
     for i, p in enumerate(todo):
         PROGRESS.update(stage="Starting", plate=i + 1, of=len(todo), t0=time.time())
         res, g = slice_plate(p)

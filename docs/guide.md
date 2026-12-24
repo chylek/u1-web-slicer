@@ -85,7 +85,8 @@ running slice shows on the Slice button everywhere. When a request fails, a mess
 
 - **Slice** slices every plate with objects; plates that didn't change keep their G-code. Tap the button again to
   abort. You may leave the page meanwhile: the result is there when you come back. One plate may take 15 minutes. The
-  result card shows time, grams per filament and a G-code download, and names a plate that failed.
+  result card shows time, grams per filament and a G-code download. A plate that can't be sliced (an object outside the
+  bed, for example) doesn't stop the others: the card names it and says why.
 - **Layers** mode shows the toolpaths: layer range or single layer, coloured by filament or by feature type.
 - The prime tower appears as soon as a plate needs one (a second colour, painted or as an own part, or supports with
   another filament) and is placed automatically, including its brim; if it would hang off the bed it is moved and the
