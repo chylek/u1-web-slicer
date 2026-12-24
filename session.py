@@ -1653,7 +1653,8 @@ class Session:
                 y += 4
             x += 4
         if not best:
-            return f"no free space for {o['name']} on plate {p} — use Arrange"
+            # alone on the plate and nearly as big as the bed: Arrange would not find a better place
+            return f"no free space for {o['name']} on plate {p} — use Arrange" if boxes else None
         self.translate(o, best[0] - q[0], best[1] - q[2])
         return None
 

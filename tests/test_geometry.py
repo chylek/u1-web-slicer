@@ -217,6 +217,8 @@ def test_no_free_space_is_said(new_session):
     s.op({"op": "add_plate"})
     s.op({**BOX, "size": [200, 200, 5], "plate": 2})
     assert "on plate 2" in s.op({"op": "set_plate", "id": "o1", "plate": 2})["msg"]
+    s.op({"op": "add_plate"})
+    assert "no free" not in s.op({**BOX, "size": [270, 270, 5], "plate": 3})["msg"]  # as big as the bed, alone on it
 
 
 def test_modifier_objects_travel_with_their_object(new_session):
