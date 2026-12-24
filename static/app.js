@@ -535,12 +535,20 @@ function getM(g) {
 }
 const lift = (o, dz) => place(o.group, new T.Matrix4().makeTranslation(0, 0, dz).multiply(o.group.matrix));
 // exact and only over the printed volumes, like Session.bbox: what the dialog shows must be what the server means
+// Every vertex of a big model takes 0.1 s and more on a phone: the box is kept as long as the object only moves
 const bbox = (o) => {
   o.group.updateWorldMatrix(true, true);
-  const b = new T.Box3(),
-    solid = o.parts.filter((p) => p.type === 'normal_part');
-  for (const p of solid.length ? solid : o.parts) b.expandByObject(p.mesh, true);
-  return b;
+  const solid = o.parts.filter((p) => p.type === 'normal_part'),
+    own = solid.length ? solid : o.parts,
+    M = o.group.matrixWorld,
+    at = new T.Vector3().setFromMatrixPosition(M),
+    key = [M.elements.slice(0, 11), ...own.map((p) => [p.mesh.id, p.mesh.matrix.elements])].join();
+  if (o.box?.key !== key) {
+    const b = new T.Box3();
+    for (const p of own) b.expandByObject(p.mesh, true);
+    o.box = Object.assign(b.translate(at.clone().negate()), {key}); // from the object's origin
+  }
+  return new T.Box3().copy(o.box).translate(at);
 };
 
 // ---------- server state -> scene (the server is the single source of truth; this page only renders it and sends ops)
