@@ -424,6 +424,8 @@ class Session:
         st["bed"] = threemf.bed(cfg)
         st["mix"] = known_mixes(st["mix"], len(st["filaments"]))
         st.setdefault("locks", {})
+        for f in st["filaments"]:
+            f["colour"] = threemf.hex_colour(f["colour"])
         w = st["wipe"]
         if "fps" not in w and st.get("plates", 1) == 1:  # before 0.6 one measured footprint served every plate
             w["seen"] = [[None, w["fp"]]]

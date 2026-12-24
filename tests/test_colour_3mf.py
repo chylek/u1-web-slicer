@@ -105,10 +105,10 @@ def test_plain_3mf_units_names_colours_and_nested_components(new_session):
     )
     core = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
     mat = "http://schemas.microsoft.com/3dmanufacturing/material/2015/02"
-    file = lambda a="": pack(
+    file = lambda a="", blue="#0000FFFF": pack(
         {
             MODEL: f'<model unit="inch" xmlns="{core}" xmlns:m="{mat}"><resources>'
-            '<m:colorgroup id="9"><m:color color="#FF0000FF"/><m:color color="#0000FFFF"/></m:colorgroup>'
+            f'<m:colorgroup id="9"><m:color color="#FF0000FF"/><m:color color="{blue}"/></m:colorgroup>'
             f'<object id="1" name="Gear">{mesh()}</object><object id="2" name="Core">{mesh(a)}</object>'
             '<object id="3"><components><component objectid="1"/></components></object>'
             '<object id="4" name="Pair"><components><component objectid="3"/>'
@@ -128,6 +128,8 @@ def test_plain_3mf_units_names_colours_and_nested_components(new_session):
     s.open(file(' pid="9" p1="1"'), "colours.3mf")  # the part without a colour has the first filament's
     assert "#0000FF" in [f["colour"] for f in s.st["filaments"][:2]]
     assert s.st["objects"][0]["ext"][0] != s.st["objects"][1]["ext"][0]
+    s.open(file(' pid="9" p1="1"', "blue"), "badcolour.3mf")  # no colour at all: like a part without one
+    assert [o["ext"] for o in s.st["objects"]] == [[1, 1], [1]]
 
 
 def test_plates_without_objects_and_instances_on_two_plates(new_session):
@@ -512,3 +514,12 @@ def test_more_filaments_than_the_u1_has(new_session):
     assert len(s.st["filaments"]) == 4 and s.st["objects"][0]["ext"] == [1, 1] and s.too_many(1) == []
     with pytest.raises(ValueError):
         s.op({"op": "set_filament_count", "count": 5})
+
+
+def test_a_colour_text_that_is_none(new_session):
+    """it stayed the filament's colour: an empty swatch, and every mix with it failed"""
+    s = new_session()
+    s.open(foreign(4, (1, 2), filament_colour=["#ff0000", "", "red", "#00FF0080"]), "x.3mf")
+    assert [f["colour"] for f in s.st["filaments"]] == ["#FF0000", "#FFFFFF", "#FFFFFF", "#00FF00"]
+    assert s.cfg["filament_colour"] == [f["colour"] for f in s.st["filaments"]]
+    s.op({"op": "mix_add", "a": 1, "b": 2})

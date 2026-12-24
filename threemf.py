@@ -46,6 +46,12 @@ def scalar(v):
     return v[0] if isinstance(v, list) else v
 
 
+def hex_colour(v, default="#FFFFFF"):
+    """a colour from a file as #RRGGBB (without the transparency); default for a text that is none"""
+    m = re.match(r"\s*#?([0-9A-Fa-f]{6})", str(v))
+    return "#" + m[1].upper() if m else default
+
+
 def clean(k, v, o):
     """value v (from the UI or an agent) of setting k as Orca writes it: true -> "1", "0,2" -> "0.2". o = its schema
     entry. Orca itself would take what it doesn't understand as 0, "off" or the default, without a word"""
@@ -111,7 +117,7 @@ def _model(data):
 
     marks = [k for k in MARKS if k.encode() in data]
     groups = {
-        g.get("id"): [(c.get("color") or c.get("displaycolor") or "")[:7].upper() for c in g]
+        g.get("id"): [hex_colour(c.get("color") or c.get("displaycolor"), None) for c in g]
         for q in ("mat:colorgroup", "m:basematerials")
         for g in root.iterfind(f"m:resources/{q}", NS)
     }
@@ -443,6 +449,7 @@ def repair(cfg):
     (the bed lost corners), and saving a project without the flow-variant keys gave it the base profile's step sizes"""
     cfg, base = dict(cfg), json.loads(BASE)
     n = len(cfg["filament_type"])
+    cfg["filament_colour"] = [hex_colour(c) for c in cfg["filament_colour"]]
     step, temps = cfg.get("filament_flow_step_size"), cfg.get("nozzle_temperature") or []
     if not step or len(step) != n or sum(map(int, step)) != len(temps):
         cfg["filament_flow_step_size"] = ["1"] * n  # one entry per filament
