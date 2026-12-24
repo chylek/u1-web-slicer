@@ -11,6 +11,7 @@ redo, save), the **tool bar** on the left and a **bottom sheet** with three tabs
 
 Every open window shows the same session: an edit made on another device or by an AI agent appears at once, and a
 running slice shows on the Slice button everywhere. When a request fails, a message says why and nothing has changed.
+An object the agent has checked out carries a lock in the list; tap the lock to release it yourself.
 
 ## Projects
 

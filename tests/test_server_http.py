@@ -195,6 +195,15 @@ def test_orca_names_the_bad_setting(srv):
     assert "Layer height cannot exceed nozzle diameter." in srv.ok("/api/slice", {})["error"]
 
 
+def test_objects_in_each_others_way_are_named_without_orcas_log(srv):
+    ids = [srv.box()["id"] for _ in range(2)]
+    m = srv.S.obj(ids[0])["m"]
+    srv.ok("/api/op", {"op": "move", "id": ids[1], "m": [*m[:9], m[9] + 5, *m[10:]]})
+    srv.plan.write_text("err G-code conflicts detected after slicing, run found error, return -101\nfail\n")
+    res = srv("/api/slice", {})[1]
+    assert not res["ok"] and res["error"] == "Objects overlap: Box + Box — use Arrange", res
+
+
 def test_failed_start_leaves_the_server_idle(srv):
     srv.box()
     srv.S.st["overrides"]["layer_height"] = "0"

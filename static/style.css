@@ -421,6 +421,7 @@ button:disabled {
   color: #ffd166;
 }
 .ptype.lock {
+  padding: 6px 8px; /* a button */
   background: rgba(77, 171, 247, 0.18);
   color: #8cc8ff;
 }

@@ -1293,10 +1293,17 @@ function objRows(L, list) {
     };
     const nm = el('span', 'n', o.name + (o.cfg && Object.keys(o.cfg).length ? ' •' : ''));
     if (o.lock) {
-      const lk = el('span', 'ptype lock');
+      const lk = el('button', 'ptype lock');
       lk.innerHTML = icon('lock').replace('<svg', '<svg width="11" height="11" style="vertical-align:-1px"');
       lk.append(' ' + o.lock.by);
-      lk.title = 'Checked out — edits are blocked until it is checked in or released';
+      lk.title = 'Checked out — edits are blocked until it is checked in or released. Tap to release it';
+      lk.onclick = async (e) => {
+        e.stopPropagation();
+        if (!confirm(`${o.lock.by} is working on ${o.name}. Release it? What it does with it from now on is lost.`))
+          return;
+        const r = await op({op: 'release', id: o.id, force: true});
+        if (r) toast(r.msg);
+      };
       nm.prepend(lk);
     }
     r.append(

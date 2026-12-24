@@ -278,7 +278,7 @@ def slice_plate(p):
                 if on
                 else "Toolpaths collide (often the prime tower) — move the tower or use Arrange"
             )
-            res["error"] = f"{why}. ({res['error']})"
+            res["error"] = why  # Orca only adds that there was a conflict
     return res, g
 
 

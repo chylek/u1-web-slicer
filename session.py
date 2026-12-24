@@ -1945,7 +1945,9 @@ class Session:
             o = self.obj(ref)
             lk = self.st["locks"].get(o["id"])
             if lk and r.get("token") != lk["token"]:
-                raise ValueError(f"{o['name']} is checked out by {lk['by']} — check it in or release it first")
+                raise ValueError(
+                    f"{o['name']} is checked out by {lk['by']} — check it in or release it (tap its lock) first"
+                )
 
     def _held(self, r):
         """the objects that op r must leave as they are, because someone else has them checked out: {(name, by, all but
