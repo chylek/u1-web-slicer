@@ -91,6 +91,17 @@ def map_colours(source, overrides):
     return op(op="apply_colour_map", filaments=plan["filaments"], map=choice)
 
 
+def slice_now(plate):
+    """slice the project as it is now: a run that somebody started before the last change has an old result"""
+    for _ in range(2):
+        r = http("/api/slice", {"plate": plate})
+        if not (r.get("joined") and r.get("stale")):
+            break
+    if r.get("stale"):
+        r["note"] = "OLD G-code: the project was changed while it was sliced. Slice again to include the change."
+    return r
+
+
 def find_settings(query, per_object=False, limit=25):
     """every word must occur; settings whose own name matches come first, the basic ones before the advanced"""
     words, hits = [w[:-1] if len(w) > 3 and w[-1] == "s" else w for w in query.lower().split()], []  # supports, walls
@@ -641,9 +652,10 @@ TOOLS = {
         "totals plus `plates` (per plate: time, grams, G-code URL or error; ok with an `error` = some plates failed). "
         "Plates that didn't change keep their G-code. An object above the bed that touches "
         "another one is made part of it first: `merged` lists these, undo takes it back. If your call times out, the "
-        "slice goes on: call again, it waits for the running one (`joined`).",
+        "slice goes on: call again, it waits for the running one (`joined`). `stale` = somebody changed the project "
+        "while it was sliced, the G-code is without that change.",
         {"plate": PLATE},
-        lambda a: http("/api/slice", {"plate": a.get("plate")}),
+        lambda a: slice_now(a.get("plate")),
     ),
     "save_project": (
         "Save the session as <models>/u1web/<name>.3mf (opens in Orca too). Without a name it keeps the project's. If "

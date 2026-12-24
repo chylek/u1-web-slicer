@@ -209,6 +209,26 @@ def test_a_slice_is_waited_for_and_a_failed_plate_is_no_failure(srv, mcp, monkey
     assert mcp("slice")["partial"] and not mcp.failed
 
 
+def test_a_slice_is_of_the_project_as_it_is_now(srv, mcp):
+    """a change and then slice, while the user's slice runs: the reply was the user's old G-code"""
+    srv.box()
+    srv.plan.write_text("sleep 0.5")
+    first = srv.bg("/api/slice", {})
+    srv.wait(lambda: srv.mod.PROC)
+    mcp("set_settings", settings={"wall_loops": 5})
+    r = mcp("slice")
+    old = first()[1]
+    assert old["stale"] and r["ok"] and not r.get("stale") and "note" not in r and r["job"] != old["job"]
+    # changed while its own slice runs: said, not sliced for ever
+    r = []
+    t = threading.Thread(target=lambda: r.append(mcp("slice", plate=1)))
+    t.start()
+    srv.wait(lambda: srv.mod.PROC)
+    srv.box()
+    t.join(20)
+    assert r[0]["ok"] and r[0]["stale"] and "OLD G-code" in r[0]["note"]
+
+
 def test_a_checkout_can_be_found_from_outside_the_container(srv, mcp):
     srv.box()
     r = mcp("checkout_object", object="box")

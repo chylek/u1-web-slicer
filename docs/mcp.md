@@ -53,7 +53,8 @@ Ask it things like _"make the roof red and the walls a 50/50 mix of white and ye
 - `open_project` and `add_model` list in `warnings` what of a file can't be kept, `slice` lists in `merged` which
   objects it joined. A slice with `ok: true` and an `error` has plates that failed beside good ones.
 - `slice` answers when it is done, which can take minutes. If your client gives up earlier, calling it again waits for
-  the slice that is running.
+  the slice that is running. When that one was started before the last change, the project is sliced again; an answer
+  with `stale: true` and a `note` means that somebody changed the project during that slice too.
 - `get_scene` shows what an object acts as (`role`), who has it checked out (`locked_by`) and which settings you changed
   on top of the print profile (`my_changes`); `apply_profile` can `keep` those.
 - `find_settings` returns 25 settings in full, best matches first, and only the keys of the others.
