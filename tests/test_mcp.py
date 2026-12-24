@@ -163,6 +163,7 @@ def test_a_search_with_many_hits_hides_nothing(mcp):
         assert r[25]["more"].startswith(f"{len(r[25]['keys'])} more")
     assert mcp("find_settings", query="wall")[3]["level"] == "basic"
     assert mcp("find_settings", query="wall loops")[0]["key"] == "wall_loops"
+    assert mcp("find_settings", query="supports")[0]["key"] == "enable_support"  # "Enable support" has no s
     assert mcp("find_settings", query="nonsense word") == "no setting matches 'nonsense word'"
 
 
@@ -212,6 +213,9 @@ def test_a_checkout_can_be_found_from_outside_the_container(srv, mcp):
     srv.box()
     r = mcp("checkout_object", object="box")
     assert srv.mod.JOBS / r["data_path"] == Path(r["path"]) and Path(r["path"]).is_file()
+    Path(r["path"]).with_name("bad.3mf").write_text("no zip")
+    e = mcp.bad("checkin_object", object="box", token=r["token"], path="session/checkout/bad.3mf")
+    assert e.startswith("bad.3mf could not be read")
     assert mcp("checkin_object", object="box", token=r["token"], path=r["data_path"])["ok"]
 
 

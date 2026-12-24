@@ -93,7 +93,7 @@ def map_colours(source, overrides):
 
 def find_settings(query, per_object=False, limit=25):
     """every word must occur; settings whose own name matches come first, the basic ones before the advanced"""
-    words, hits = query.lower().split(), []
+    words, hits = [w[:-1] if len(w) > 3 and w[-1] == "s" else w for w in query.lower().split()], []  # supports, walls
     for pg in SCHEMA["pages"]:
         for gr in pg["groups"]:
             for k in gr["opts"]:
