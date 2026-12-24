@@ -4043,16 +4043,17 @@ addEventListener('keydown', (e) => {
 });
 
 // live updates: browser, MCP and other tabs all edit the same session
-let es, beat; // beat: the last ping (one every 15 s) or the start of the stream
+let es, beat, again; // beat: the last ping (one every 15 s) or the start of the stream; again = timer of the next try
 function connect() {
   es?.close();
+  clearTimeout(again);
   beat = Date.now();
   es = new EventSource('/api/events');
   es.addEventListener('state', (e) => apply(JSON.parse(e.data)));
   es.addEventListener('ping', () => (beat = Date.now()));
   es.onerror = () => {
     es.close();
-    setTimeout(connect, 2000);
+    again = setTimeout(connect, 2000);
   };
 }
 connect();
