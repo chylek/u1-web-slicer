@@ -360,6 +360,8 @@ def parse(data):
                 pcfg.append(
                     {k: (v.split(",")[0] if SCHEMA[k].get("vec") else v) for k, v in pm.items() if k in OBJ_SETTINGS}
                 )
+            if not any(p["verts"] for p in parts):
+                raise ValueError(f"{name} is empty: it has no triangles")
             role = None  # no solid part: an object that acts as a modifier (or negative, blocker...), touching nothing
             if aside and parts:
                 role = parts[0]["type"]

@@ -56,11 +56,13 @@ def test_a_failed_op_changes_nothing(new_session, painted):
     refused(s, "infill_density", op="set_object", id="o1", name="X", cfg={"infill_density": "90%"})
     refused(s, op="move", id="o1", m=[float("nan")] * 12)
     refused(s, "12 numbers", op="move", id="o1", m=[1, 0, 0])
+    refused(s, "x must be a number", op="move_part", id="o1", part=1, x=float("nan"))
+    refused(s, "16 numbers", op="xform_part", id="o1", part=1, d=[1, 0, 0])
     empty = {"name": "E", "parts": [{"name": "E", "verts": [], "tris": [], "paint": None}]}
     o = {"gid": "g", "name": "E", "m": [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0], "ext": [1]}
     broken = threemf.build(json.loads(threemf.BASE), {"g": empty}, [o])
     was = snap(s)
-    with pytest.raises(ValueError, match="could not be read"):
+    with pytest.raises(ValueError, match="could not be read .E is empty"):
         s.add(broken, "e.3mf")
     assert snap(s) == was
     ids = s.add(None, "kit.zip", files=[(painted, "a.3mf"), (broken, "e.3mf"), (painted, "c.3mf")])

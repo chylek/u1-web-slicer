@@ -2315,7 +2315,7 @@ class Session:
                     c[0] * m[1] + c[1] * m[4] + c[2] * m[7] + m[10],
                     c[0] * m[2] + c[1] * m[5] + c[2] * m[8] + m[11],
                 ]
-                w2 = [r.get(a, w[j]) if r.get(a) is not None else w[j] for j, a in enumerate("xyz")]
+                w2 = [w[j] if r.get(a) is None else self._num(r[a], a) for j, a in enumerate("xyz")]
                 c2 = self.to_local(o, [tuple(w2)])[0]
                 p["verts"] = [(x + c2[0] - c[0], y + c2[1] - c[1], z + c2[2] - c[2]) for x, y, z in V]
                 o["pv"] = o.get("pv", 0) + 1
@@ -2323,7 +2323,9 @@ class Session:
             elif k == "xform_part":  # {id, part, d: 4x4 column-major} gizmo move/rotate/scale of a volume, plate coords
                 o = self.obj(r["id"])
                 i = self.part_index(o, r["part"])
-                d = [float(v) for v in r["d"]]
+                d = [self._num(v, "d") for v in r["d"]]
+                if len(d) != 16:
+                    raise ValueError("d must be 16 numbers")
                 g = self.own_geo(o, new_shape=True)
                 p = g["parts"][i]
                 m = o["m"]
