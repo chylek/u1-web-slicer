@@ -1516,7 +1516,7 @@ async function colourMapDialog(source) {
   toast('Matching colours…');
   let r = await busy(req('/api/colours/plan?source=' + source));
   if (r.error && source === 'printer') {
-    toast('Printer unreachable — matching to the project filaments', true);
+    toast(`${r.error} — matching to the project filaments`, true);
     source = 'project';
     r = await call('/api/colours/plan?source=project');
     if (!r) return;

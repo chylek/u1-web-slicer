@@ -33,7 +33,7 @@ def _http(path, timeout=5, **req):
             why = f"HTTP {e.code} {e.reason}"
         raise PrinterError(f"the printer answered: {why}") from e
     except (OSError, http.client.HTTPException) as e:
-        raise PrinterError(f"printer unreachable ({HOST}): {e}") from e
+        raise PrinterError(f"printer unreachable ({HOST}): {getattr(e, 'reason', e)}") from e
 
 
 def _get(path, timeout=5):
@@ -168,9 +168,9 @@ def _ws_send(path, text, timeout=5):
         s.settimeout(1)
         try:
             s.recv(4096)  # let the printer process it
-        except OSError:
+            s.sendall(b"\x88\x80" + os.urandom(4))
+        except OSError:  # no answer, or it hung up first: the text was sent
             pass
-        s.sendall(b"\x88\x80" + os.urandom(4))
     finally:
         s.close()
 

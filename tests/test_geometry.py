@@ -527,6 +527,8 @@ def test_paint_region_answers(new_session):
         s.op({**side, "z_min": 500})
     with pytest.raises(ValueError, match="facing must be side, up, "):
         s.op({**side, "facing": "top"})
+    with pytest.raises(ValueError, match="needs a direction"):  # it was the whole object
+        s.op({**side, "slab": {"normal": [0, 0, 0], "d_min": 0, "d_max": 5}})
 
 
 def test_modifier_volume_is_a_region_in_a_turned_object(new_session):

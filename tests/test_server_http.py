@@ -4,6 +4,7 @@ that every request gets a readable JSON reply."""
 import io
 import json
 import socket
+import struct
 import threading
 import time
 import urllib.parse
@@ -389,3 +390,23 @@ def test_the_printers_own_reason_is_shown(srv, moonraker):
 def test_camera_shows_no_old_picture_while_the_wake_up_fails(srv, moonraker):
     moonraker.fail = ("oneshot_token", 500, "no")
     assert [srv("/api/printer/camera.jpg")[0] for _ in range(3)] == [502] * 3
+
+
+def test_camera_wake_up_counts_when_the_printer_hangs_up_first(srv, monkeypatch):
+    got = []
+    with socket.create_server(("127.0.0.1", 0)) as ws:
+
+        def printer():
+            c = ws.accept()[0]
+            c.recv(4096)
+            c.sendall(b"HTTP/1.1 101 Switching Protocols\r\n\r\n")
+            got.append(c.recv(4096))
+            c.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))  # close() resets
+            c.close()
+
+        t = threading.Thread(target=printer)
+        t.start()
+        monkeypatch.setattr(srv.mod.printer, "HOST", f"127.0.0.1:{ws.getsockname()[1]}")
+        srv.mod.printer._ws_send("/websocket", "start_monitor")
+        t.join(5)
+    assert len(got[0]) == 2 + 4 + len("start_monitor")

@@ -1277,7 +1277,9 @@ class Session:
         if s := fields("box", min=self._xyz, max=self._xyz):
             cls.append(paintree.box(*s))
         if s := fields("slab", normal=self._xyz, d_min=self._num, d_max=self._num):
-            ln = math.hypot(*s[0]) or 1  # diagonal stripe: world mm between two parallel planes, d = dot(p, normal)
+            if not (ln := math.hypot(*s[0])):
+                raise ValueError("slab.normal needs a direction, not [0, 0, 0]")
+            # diagonal stripe: world mm between two parallel planes, d = dot(p, normal)
             cls.append(paintree.slab([c / ln for c in s[0]], *s[1:]))
         if r.get("inside_part") is not None:  # its bounding box in the object, which may be turned: 3 pairs of planes
             pv = self.geos[o["gid"]]["parts"][self.part_index(o, r["inside_part"])]["verts"]
@@ -2072,8 +2074,12 @@ class Session:
                 lk = self.st["locks"].pop(o["id"], None)
                 if not lk or r.get("token") != lk["token"]:
                     raise ValueError("object is not checked out with this token")
-                data = (self.jobs / (r.get("path") or lk["path"])).read_bytes()
-                ui, geos = threemf.parse(data)
+                path = self.jobs / (r.get("path") or lk["path"])
+                data = path.read_bytes()
+                try:
+                    ui, geos = threemf.parse(data)
+                except Exception as e:
+                    raise ValueError(f"{path.name} could not be read ({str(e) or type(e).__name__})") from e
                 if len(ui["objects"]) != 1:
                     raise ValueError(f"expected exactly 1 object in the 3MF, found {len(ui['objects'])}")
                 no = ui["objects"][0]
@@ -2189,6 +2195,8 @@ class Session:
                     raise ValueError(f"project has {n} filaments, got {len(fs)}")
                 changed = self._put_spools(fs)
                 msg = "colours synced" + (" — material changed: " + "; ".join(changed) if changed else "")
+                if empty := [str(i) for i, f in enumerate(fs, 1) if f.get("loaded") is False]:
+                    msg += f"; nothing loaded in head {', '.join(empty)}: not changed"
             elif k == "rebase_u1":  # project from another printer (Bambu...): Orca rejects it with -51 on the U1
                 was, notes = self.cfg.get("printer_model"), self._rebase_u1()
                 kept = len(self.st["overrides"])

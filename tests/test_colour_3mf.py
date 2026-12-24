@@ -377,6 +377,8 @@ def test_sync_knows_the_vendors_own_presets(new_session):
     ]
     assert "Snapmaker PETG" in r["msg"] and "PLA Silk" in r["msg"]
     assert "material" not in s.op({"op": "set_filaments", "filaments": SPOOLS})["msg"]  # nothing new
+    gone = [{"colour": "#123456", "type": "ABS", "loaded": i > 1} for i in range(4)]
+    assert "head 1, 2: not changed" in s.op({"op": "set_filaments", "filaments": gone})["msg"]
 
 
 def test_filament_settings_and_inheriting_modifiers_when_mapped(new_session):
