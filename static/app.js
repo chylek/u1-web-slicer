@@ -480,6 +480,7 @@ function modal(title, body, foot = [], partOf = null) {
   $('mfoot').replaceChildren(...foot);
   $('mfoot').hidden = !foot.length;
   $('modal').hidden = false;
+  $('mbody').scrollTop = 0; // the browser keeps the place of the last dialog
   modalPart = partOf;
 }
 const closeModal = () => {
