@@ -438,12 +438,11 @@ def _do_slice(only=None):
     if foreign:  # e.g. a Bambu project: Orca would stop with -51 ("incorrect slicing parameters")
         conv = S.op({"op": "rebase_u1"})["msg"]
     with S.lock:
-        bad = [f"{name} {why}" for p in todo for name, why in S.unprintable(p)]
-        if bad:
-            raise ValueError("; ".join(bad))
-        many = [x for p in todo for x in S.too_many(p)]
-        if many:
-            raise ValueError("; ".join(many) + " — the U1 has 4: use Map colours, or choose one of filament 1 to 4")
+        bad = "; ".join(f"{name} {why}" for p in todo for name, why in S.unprintable(p))
+        if not bad and (many := [x for p in todo for x in S.too_many(p)]):
+            bad = "; ".join(many) + " — the U1 has 4: use Map colours, or choose one of filament 1 to 4"
+        if bad:  # the next slice finds a U1 project and wouldn't tell
+            raise ValueError(bad + (f". The project was {conv}" if foreign else ""))
         merged = S.op({"op": "merge_floating", "plates": todo})["merged"]
         done = fresh_plates()  # plate -> entry; the ones sliced before stay in the result
         proj, edits = S.st.get("proj"), S.edits

@@ -3,6 +3,8 @@
 import importlib
 import sys
 
+import pytest
+
 
 def test_slice_converts_foreign_printer_and_warns(tmp_path, monkeypatch):
     monkeypatch.setenv("U1WEB_DATA", str(tmp_path / "data"))
@@ -21,6 +23,11 @@ def test_slice_converts_foreign_printer_and_warns(tmp_path, monkeypatch):
         assert S.cfg["printer_model"] == "Snapmaker U1"
         assert "converted from Bambu Lab A1 mini" in (res.get("warning") or ""), res
         assert "converted from" in (S.st["result"].get("warning") or "")
+        # refused after the conversion: the next slice would not tell any more
+        S.cfg = dict(S.cfg, printer_model="Bambu Lab A1 mini")
+        S.op({"op": "move", "id": "o1", "m": [1, 0, 0, 0, 1, 0, 0, 0, 1, 900, 100, 0]})
+        with pytest.raises(ValueError, match="outside the bed.*converted from Bambu Lab A1 mini"):
+            server._do_slice()
     finally:
         for m in ("config", "server"):
             sys.modules.pop(m, None)
