@@ -2055,7 +2055,9 @@ class Session:
                 d = self.dir / "checkout"
                 d.mkdir(exist_ok=True)
                 used = {lk["path"] for lk in locks.values()}
-                for f in d.glob("*.3mf"):  # every checkout has its own file: an agent's work is never written over
+                # every checkout has its own file: an agent's work is never written over. Files without a token in the
+                # name are from before 0.6 and stay, like the slices without a marker
+                for f in d.glob(f"*-o*-{'[0-9a-f]' * 12}.3mf"):
                     if str(f) not in used and time.time() - f.stat().st_mtime > 30 * 86400:
                         f.unlink()
                 safe = re.sub(r"[^\w.-]+", "_", o["name"])

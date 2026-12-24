@@ -3,6 +3,7 @@ survive damage, locks and names survive undo, and older projects open again."""
 
 import io
 import json
+import os
 import re
 import zipfile
 
@@ -408,6 +409,19 @@ def test_locks_survive_undo_and_projects(new_session):
     (s.dir / "state.json").write_text(json.dumps(st))
     s = session.Session(s.jobs, s.art)
     assert s.op({"op": "release", "id": "o1", "token": c2["token"]})["ok"]
+
+
+def test_old_checkout_files(new_session):
+    s = new_session()
+    s.op(BOX)
+    d = s.dir / "checkout"
+    d.mkdir()
+    before, stale = d / "Sphere-o1.3mf", d / "Box-o1-0123456789ab.3mf"  # before 0.6 | a forgotten one since then
+    for f in (before, stale):
+        f.write_bytes(b"x")
+        os.utime(f, (0, 0))
+    s.op({"op": "checkout", "id": "o1"})
+    assert before.exists() and not stale.exists()
 
 
 def test_whole_scene_ops_leave_checked_out_objects_alone(new_session):
