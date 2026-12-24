@@ -2623,7 +2623,7 @@ function partModal(o, i) {
       };
       mv.append(b, ' ');
     }
-    box.append(el('div', 'sub', 'Move this part to…'), mv);
+    box.firstChild.after(el('div', 'sub', 'Move this part to…'), mv); // the settings stay below their heading
   }
   const f = settingsForm(p.cfg || {}, Object.assign({}, S.settings, S.overrides, o.cfg));
   box.append(f.el);
