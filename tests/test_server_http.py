@@ -132,6 +132,29 @@ def test_slice_while_the_old_one_is_still_stopping_is_a_new_one(srv, monkeypatch
         assert new()[1]["ok"] and not new()[1].get("joined"), stop
 
 
+def test_a_request_between_an_aborted_slice_and_the_next_one(srv, monkeypatch):
+    """the next one starts right after the request saw the aborted one: that must not answer "aborted\""""
+    srv.box()
+    old, seen = srv.mod.Future(), threading.Event()
+    old.set_result({"ok": False, "aborted": True})
+    srv.mod.RUN.update(only=None, fut=old)
+    srv.mod.ABORT.set()
+
+    class Lock:  # when the request lets go of the lock, the other one gets its turn
+        __enter__ = lambda _: real.acquire()
+
+        def __exit__(self, *_):
+            real.release()
+            if not seen.is_set():
+                seen.set()
+                srv.mod.RUN.clear()
+                srv.mod.ABORT.clear()
+
+    real = srv.S.lock
+    monkeypatch.setattr(srv.S, "lock", Lock())
+    assert not srv.mod.do_slice().get("aborted")
+
+
 def test_abort_right_after_the_start_counts(srv, monkeypatch):
     srv.box()
     real, busy, go = srv.S.unprintable, threading.Event(), threading.Event()

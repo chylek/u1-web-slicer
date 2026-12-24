@@ -395,7 +395,7 @@ def do_slice(only=None):
     back from the background"""
     while True:
         with S.lock:  # check and start in one step
-            run = dict(RUN)
+            run, stopping = dict(RUN), ABORT.is_set()
             if not run:
                 if only is not None and only not in printable():
                     raise ValueError(f"plate {only} " + ("is empty" if 1 <= only <= S.nplates() else "does not exist"))
@@ -406,7 +406,7 @@ def do_slice(only=None):
                 RUN.update(only=only, fut=fut)
                 S.set_slicing(True)
                 break
-        if ABORT.is_set():  # it is stopping (aborted, or another project was opened): this is a new slice
+        if stopping:  # it was aborted, or another project was opened: this is a new slice
             wait([run["fut"]])
             continue
         if run["only"] != only:
