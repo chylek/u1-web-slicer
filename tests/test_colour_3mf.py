@@ -231,6 +231,18 @@ def test_stl_with_a_wrong_header_or_without_sense(new_session):
     assert len(s.st["objects"]) == 4
 
 
+@pytest.mark.parametrize("m", ["nan 0 0 0 1 0 0 0 1 0 0 0", "1 0 0 0 1 0 0 0 1 inf 0 0", "1 0 0"])
+def test_a_broken_position_in_a_3mf_is_refused(new_session, m):
+    s = new_session()
+    s.op({"op": "add_primitive", "shape": "box", "size": [10, 10, 10]})
+    data = edit(box(), model={"<component ": f'<component transform="{m}" '})
+    with pytest.raises(ValueError, match="broken position"):  # it kept Arrange busy forever
+        s.add(data, "a.3mf")
+    data = edit(box(), model={'printable="1"': 'printable="0"'})
+    with pytest.raises(ValueError, match="nothing could be added; .*not printable: Box"):
+        s.add(data, "a.3mf")
+
+
 # ---------- mixes
 
 

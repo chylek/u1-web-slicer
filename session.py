@@ -867,7 +867,7 @@ class Session:
                 if note:
                     notes.append(note if len(files) == 1 else f"{n}: {note}")
             if not ids:
-                raise ValueError("nothing could be added")
+                raise ValueError("; ".join(["nothing could be added", *self.add_warnings]))
             self.arrange(plate)
             self.fix_wipe()
             on = sorted({o["plate"] for o in self.st["objects"] if o["id"] in ids})

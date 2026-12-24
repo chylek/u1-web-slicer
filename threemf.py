@@ -102,7 +102,13 @@ def _model(data):
     own colour groups or materials (or None)"""
     root = ET.fromstring(data)
     unit = UNITS.get(root.get("unit"), 1)
-    tf = lambda e: [float(x) * (unit if i > 8 else 1) for i, x in enumerate((e.get("transform") or ID).split())]
+
+    def tf(e):
+        v = [float(x) * (unit if i > 8 else 1) for i, x in enumerate((e.get("transform") or ID).split())]
+        if len(v) != 12 or not math.isfinite(sum(v)):
+            raise ValueError(f"it has a broken position '{e.get('transform')}': export it again")
+        return v
+
     marks = [k for k in MARKS if k.encode() in data]
     groups = {
         g.get("id"): [(c.get("color") or c.get("displaycolor") or "")[:7].upper() for c in g]
