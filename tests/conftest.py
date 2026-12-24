@@ -4,6 +4,7 @@ external model files. The filament palette (white, yellow, black, red) matches t
 import http.client
 import importlib
 import json
+import os
 import re
 import sys
 import threading
@@ -15,6 +16,9 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+# a developer's .env must not point the tests at a real slicer container or printer (config.py keeps what is set)
+os.environ.update(U1WEB_ORCA_CONTAINER="", U1WEB_DATA_IN_CONTAINER="", U1_HOST="")
 
 import session  # noqa: E402
 import threemf  # noqa: E402

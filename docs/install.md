@@ -19,7 +19,7 @@ mkdir data && docker compose up -d          # http://<host>:3060
 
 Update with `docker compose pull && docker compose up -d`. The session, undo history, your presets and models live
 in `./data` and survive updates. To update deliberately, pin a version, e.g.
-`image: ghcr.io/chylek/u1-web-slicer:0.5.0`.
+`image: ghcr.io/chylek/u1-web-slicer:0.6.0`.
 
 To try it, upload [demo-cube.3mf](https://github.com/chylek/u1-web-slicer/raw/main/examples/demo-cube.3mf) from the
 project menu: a painted cube with a Full Spectrum orange side.
