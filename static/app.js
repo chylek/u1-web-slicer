@@ -1623,6 +1623,15 @@ const FILFIELDS = [
 ];
 const FILNIL = ['filament_retraction_length', 'filament_retraction_speed']; // may be 'nil' = the printer's own value
 const dec = (s) => s.trim().replace(',', '.'); // a typed decimal comma
+// arrow up / down in a number field: one more or less. type=number does it by itself, but refuses the comma
+addEventListener('keydown', (e) => {
+  const i = e.target,
+    d = {ArrowUp: 1, ArrowDown: -1}[e.key];
+  if (!d || i.inputMode !== 'decimal' || i.type !== 'text' || !i.value.trim() || isNaN(dec(i.value))) return;
+  e.preventDefault();
+  i.value = +(+dec(i.value) + d).toFixed(4);
+  for (const t of ['input', 'change']) i.dispatchEvent(new Event(t, {bubbles: true}));
+});
 async function filamentModal(i) {
   FILPRESETS = await call('/api/filaments');
   if (!FILPRESETS) return;
@@ -2030,11 +2039,10 @@ function settingsForm(values, base, save) {
     advT.classList.toggle('on', showAdv);
     filter();
   };
-  const chgT = el('button', 'sw2' + (showChg ? ' on' : ''));
+  const chgT = el('button', 'sw2');
   chgT.type = 'button';
   chgT.onclick = () => {
     showChg = !showChg;
-    chgT.classList.toggle('on', showChg);
     filter();
   };
   const tools = el('div', 'ftools');
@@ -2136,6 +2144,7 @@ function settingsForm(values, base, save) {
   function filter(open = true) {
     const q = search.value.trim().toLowerCase(),
       narrow = !!q || showChg;
+    chgT.classList.toggle('on', showChg); // may have been changed in another form
     for (const r of rows) r.el.hidden = (q && !r.q.includes(q)) || (!showAdv && r.adv) || (showChg && !r.chg);
     box.querySelectorAll('.grp').forEach((g) => (g.hidden = !g.querySelector('.frm:not([hidden])')));
     if (open && narrow) before ??= pages.map((p) => p.det.open);
@@ -2502,7 +2511,8 @@ function objectModal(o) {
     ok = el('button', 'primary', 'Apply');
   let touched = false; // something waits for Apply
   for (const part of [tf, f.el])
-    for (const t of ['input', 'change']) part.addEventListener(t, (e) => (touched ||= e.target !== RL));
+    for (const t of ['input', 'change'])
+      part.addEventListener(t, (e) => (touched ||= e.target !== RL && e.target.type !== 'search'));
   reset.onclick = async () => {
     if (await op({op: 'set_object', id, cfg: {}})) f.update({}, true);
   };
