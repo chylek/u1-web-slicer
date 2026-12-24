@@ -315,6 +315,17 @@ def test_damaged_files_cost_at_most_the_steps_that_need_them(new_session):
     assert [o["name"] for o in s.st["objects"]] == ["Box"]
 
 
+def test_a_damaged_history_costs_only_the_undo_steps(new_session):
+    s = new_session()
+    s.op(BOX), s.op({"op": "rotate", "id": "o1", "deg": 30})
+    f = s.dir / "history.db"
+    s.db.close()
+    f.write_bytes(f.read_bytes()[:5000])
+    s = session.Session(s.jobs, s.art)
+    assert len(s.st["objects"]) == 1 and not s.state()["can_undo"] and (s.dir / "history.db.damaged").exists()
+    s.op({"op": "rotate", "id": "o1", "deg": 30}), s.undo()
+
+
 def test_only_the_current_geometry_stays_in_memory(new_session):
     s = new_session()
     s.op(BOX)

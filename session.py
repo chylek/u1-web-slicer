@@ -11,6 +11,7 @@ import math
 import os
 import pickle
 import re
+import sqlite3
 import sys
 import threading
 import traceback
@@ -319,8 +320,6 @@ class Session:
     HISTORY = 2000  # undo depth (snapshots are a few KB; geometry is shared)
 
     def __init__(self, jobs: Path, art: Path):
-        import sqlite3
-
         self.jobs, self.art = jobs, art
         self.dir = jobs / os.environ.get("U1WEB_SESSION", "session")  # a 2nd instance (tests) uses its own
         self.dir.mkdir(parents=True, exist_ok=True)
@@ -332,11 +331,15 @@ class Session:
         self.dirty = set()
         self._boxes = {}  # bbox(): (mesh keys, matrix) -> box
         self._sliced = {}  # plate -> what build() put into the 3MF that is being sliced, for after_slice()
-        self.db = sqlite3.connect(self.dir / "history.db", check_same_thread=False)
-        self.db.executescript(
-            "create table if not exists hist(id integer primary key, state text, label text, ts real);"
-            "create table if not exists meta(k text primary key, v text);"
-        )
+        f = self.dir / "history.db"
+        try:
+            self.db = self._open_db(f)
+        except sqlite3.DatabaseError as e:
+            if type(e) is not sqlite3.DatabaseError:  # locked, full disk...: nothing is wrong with the file
+                raise
+            f.replace(f.with_name("history.db.damaged"))
+            print(f"u1web: history.db is damaged ({e}), kept as history.db.damaged", file=sys.stderr)
+            self.db = self._open_db(f)
         if (self.dir / "geos.pkl").exists():  # migrate the pre-history format (one pickle of everything)
             st = json.loads((self.dir / "state.json").read_text())
             old, cfg = pickle.loads((self.dir / "geos.pkl").read_bytes())
@@ -347,6 +350,17 @@ class Session:
             write_file(self.dir / "state.json", json.dumps(st).encode())
             (self.dir / "geos.pkl").rename(self.dir / "geos.pkl.migrated")
         self._start()
+
+    @staticmethod
+    def _open_db(f):
+        db = sqlite3.connect(f, check_same_thread=False)
+        db.executescript(
+            "create table if not exists hist(id integer primary key, state text, label text, ts real);"
+            "create table if not exists meta(k text primary key, v text);"
+        )
+        if (found := db.execute("pragma quick_check(1)").fetchone()[0]) != "ok":
+            raise sqlite3.DatabaseError(found)
+        return db
 
     def _start(self):
         """go on with the last state, or with the newest undo step whose files can all be read"""
