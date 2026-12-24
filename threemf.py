@@ -337,7 +337,11 @@ def parse(data):
                 # like Orca: the i-th part, when the ids agree (parts that share a mesh have the same id), else by id
                 pm = meta["parts"][i] if i < len(meta["parts"]) and meta["parts"][i]["id"] == cid else None
                 pm = pm or next((p for p in meta["parts"] if p["id"] == cid), {})
-                e, paint = int(pm.get("extruder", meta["extruder"])), mesh["paint"]
+                # 0 or nothing: a solid part has its object's filament (Orca's "default" there is 1), any other that of
+                # the part it is in
+                e, paint = int(pm.get("extruder") or 0), mesh["paint"]
+                if pm.get("_subtype", "normal_part") == "normal_part":
+                    e = e or meta["extruder"] or 1
                 if paint and set(paint) == {paint_code(e)}:  # all in its own filament: how we saved gradients once
                     paint = None
                 part = {

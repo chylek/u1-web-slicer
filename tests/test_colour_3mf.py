@@ -363,6 +363,19 @@ def test_filament_settings_and_inheriting_modifiers_when_mapped(new_session):
     assert s.st["overrides"]["support_interface_filament"] == "0"
 
 
+def test_parts_without_a_filament_have_what_orca_gives_them(new_session):
+    """Orca's "default" (0): a solid part prints with its object's filament or 1, a modifier with that of its body"""
+    ext = '<metadata key="extruder" value="{}"/>'.format
+    s = new_session()
+    s.open(edit(box((9,)), parts={ext(9): ext(0)}), "a.3mf")
+    assert s.st["objects"][0]["ext"] == [1] and set(s.used_ids()) == {1}
+    three = edit(box((2, 0, 7), type="modifier_part"), parts={ext(7): "", ext(2): ext(3)})
+    s.open(three, "a.3mf")
+    assert s.st["objects"][0]["ext"] == [3, 3, 0]
+    s.open(box((2, 0), type="modifier_part"), "a.3mf")
+    assert s.printed_filaments(s.st["objects"]) == ({2}, {2}) and s.tower(1) is None  # one filament: no tower
+
+
 def test_wall_and_infill_filaments_reach_the_parts(new_session):
     """Orca takes them from the part: the filament we write with every part beats those of the object"""
     s = new_session()

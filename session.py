@@ -1679,15 +1679,14 @@ class Session:
             for p, e, c in vols:
                 if p.get("type", "normal_part") not in ("normal_part", "modifier_part"):
                     continue
+                e = e or solid or 1  # a modifier without a filament of its own
                 states = set().union(*(paintree.leaf_states(x) if x else {0} for x in set(p.get("paint") or [None])))
                 counted |= states - {0}
                 if 0 in states:  # not painted all over
-                    counted.add(e or 1)
+                    counted.add(e)
                     # each feature can have a filament of its own, see _merged
                     c = {**of, **c} if e == solid or p.get("type", "normal_part") == "normal_part" else c
-                    used |= {
-                        int(c.get(f"{x}_filament") or 0) or e or 1 for x in ("wall", "sparse_infill", "solid_infill")
-                    }
+                    used |= {int(c.get(f"{x}_filament") or 0) or e for x in ("wall", "sparse_infill", "solid_infill")}
             v = self._settings(o)
             if any(float(v.get(k) or 0) > 0 for k in ("enable_support", "raft_layers", "enforce_support_layers")):
                 sup = {int(v.get(k) or 0) for k in ("support_filament", "support_interface_filament")}
