@@ -863,7 +863,7 @@ input[type='range'] {
   left: 50%;
   transform: translateX(-50%);
   width: max-content; /* left: 50% would leave it only half of the screen */
-  max-width: 88vw;
+  max-width: min(88vw, 100vw - 148px); /* beside the rail: errors name its buttons, e.g. Arrange */
   padding: 10px 16px;
   border-radius: 12px;
   background: #2b2f35;
